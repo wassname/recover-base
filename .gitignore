@@ -1,0 +1,7 @@
+.pi/
+.local/
+.venv/
+.env*
+slop/
+outputs/
+__pycache__/
