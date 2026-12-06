@@ -15,10 +15,17 @@ from transformers import AutoModelForCausalLM, Qwen3Config, Qwen3ForCausalLM
 from prepare_pilot import BASE, CHAT, DATA, TARGETS
 
 
-def main(smoke):
+CURVE_DIR = Path('outputs/qwen3-4b-wikitext-curve')
+CURVE_STEPS = (16, 32, 64, 128, 256, 384, 512, 768, 1000, 1224)
+
+
+def main(smoke, curve=False):
     torch.manual_seed(717)
     out = Path('outputs/cpu-check' if smoke else 'outputs/qwen3-4b-10m')
-    out.mkdir(parents=True, exist_ok=True)
+    if curve:
+        assert not smoke
+        out = CURVE_DIR / 'replay'
+    out.mkdir(parents=True, exist_ok=not curve)
     def log(s):
         with (out/'run.md').open('a') as f: print(s, file=f)
         print(s, flush=True)
@@ -73,6 +80,12 @@ def main(smoke):
         assert all(p.grad is not None for p in params.values())
         norm = torch.nn.utils.clip_grad_norm_(params.values(), 1.0, error_if_nonfinite=True)
         opt.step(); counted += n; measured += n; step = math.ceil(stop/4)
+        if curve and step in CURVE_STEPS:
+            torch.cuda.synchronize()
+            elapsed = time.monotonic() - start
+            model.save_pretrained(out/f'step-{step}', save_embedding_layers=False)
+            with (out/'timing.tsv').open('a') as f:
+                print(step, counted, f'{elapsed:.4f}', sep='\t', file=f)
         if step == 1 or step % 50 == 0 or stop == len(x):
             speed = measured / (time.monotonic()-start)
             mem = torch.cuda.max_memory_allocated()/2**30 if not smoke else 0
@@ -81,6 +94,9 @@ def main(smoke):
                 torch.save({'params':{k:p.detach().cpu() for k,p in params.items()}, 'optimizer':opt.state_dict(),
                             'row':stop,'targets':counted}, out/'progress.tmp'); (out/'progress.tmp').replace(ckpt)
     assert counted == int(mask.sum())
+    if curve:
+        assert step == CURVE_STEPS[-1] and counted == TARGETS
+        return
     model.save_pretrained(out/'adapter',save_embedding_layers=False)
     del opt
     model.eval(); model.gradient_checkpointing_disable()
@@ -131,4 +147,5 @@ def load(repo, revision):
 
 if __name__=='__main__':
     cli = argparse.ArgumentParser(); cli.add_argument('--smoke',action='store_true')
-    main(cli.parse_args().smoke)
+    cli.add_argument('--curve', action='store_true', help='Replay the 10M fit and retain timed adapters for WikiText scoring')
+    args = cli.parse_args(); main(args.smoke, args.curve)

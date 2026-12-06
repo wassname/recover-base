@@ -60,6 +60,21 @@ uv run --locked python -u scripts/run_pilot.py      # full 4B comparison, inside
 
 Input SHA-256: `6b552ea48424648dc86d00df276f93fdfc55e9ad342ce3e4affc23a3a370792b` (FineWeb), `d2c5dbd73111a80ee654489eb0f52b663b38ef9ce9e9323312515d941d0dfaa2` (CPython). `outputs/qwen3-4b-10m/` holds local checkpoints, document scores, and `run.md`; routine logs and model files are excluded from Git.
 
+## WikiText recovery versus training cost
+
+The checkpoint replay uses the same FineWeb inputs, model, seed and optimizer in a new output directory. Ten snapshots span 16 to 1,224 updates. The cost axis is cumulative training time on one RTX 3090, including periodic saves but excluding setup and scoring. To estimate training-only cost on the same setup, multiply the measured GPU-hours by the reader's hourly rate. A different GPU needs its own throughput measurement.
+
+The fixed transfer test uses one 256-target body-text window per article from [WikiText-103-raw-v1](https://huggingface.co/datasets/Salesforce/wikitext/tree/b08601e04326c79dfdd32d625aee71d232d685c3/wikitext-103-raw-v1). We chose the offset by hashing the article title. None of the 60 test or 60 validation windows contained a 16-token sequence matching an aligned 16-token block of the recovery inputs; this rules out any exact 32-token copy within one training row, not paraphrases or original pretraining exposure. `scripts/score_wikitext.py` measures KL and NLL on the same test windows at every checkpoint. An extra control changes only Chat's output temperature: select the temperature with lowest Base-to-Chat KL on separate WikiText validation articles and score it on test. This control gets access to Base for calibration; the LoRA fit does not.
+
+For cost-to-level estimates, bracket the first measured crossing of 10%, 25%, 50%, 75% or 90% KL gap closed. Before extrapolating, fit a local log trend and a saturating curve using only checkpoints through 4.2M targets and check them against the last three. Report an unreached level only as a projection if both forecasts are within 3 percentage points on each withheld checkpoint, both put the target within 20M, and their token estimates agree within 25%. One training trajectory is not a model-size scaling law.
+
+```sh
+uv run --locked python scripts/prepare_wikitext.py
+uv run --locked python scripts/run_pilot.py --curve  # GPU; fresh replay directory
+uv run --locked python scripts/score_wikitext.py     # GPU; reads saved adapters
+uv run --locked --extra plot python scripts/plot_wikitext.py
+```
+
 ## Why the comparison matters
 
 - [Constitutional grafting](https://github.com/wassname/constitutional_grafting): the question is whether a character update **trained on recovered weights transfers to Instruct**. Fit the same constitution adapter twice, once on real Base and once on the recovered checkpoint, with identical data and train budget. Graft **only the newly learned character delta** onto the same unchanged Instruct (not the recovery adapter). Compare both with ungrafted Instruct; compare character and retained ability at matched character effect. Similar web loss is not evidence of a useful graft.
