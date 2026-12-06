@@ -1,7 +1,7 @@
-# What would a 4B comparison cost?
+# Qwen3-4B: measured recovery and cost
 <!-- Draft: Pi/OpenAI. -->
 
-Budget **about $5–13 of GPU time** for a 10-million-token pilot: one recovery fit and held-out scoring of three checkpoints. This is an estimate of the price to *test* recovery, not the price of achieving it. Start with the original dense [Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B/tree/1cfa9a7208912126459214e8b04321603b3df60c) (post-trained, *not* a 2507 variant) and compare to the published [Qwen3-4B-Base](https://huggingface.co/Qwen/Qwen3-4B-Base/tree/906bfd4b4dc7f14ee4320094d8b41684abff8539). Both cards specify 36 layers and 4.0B parameters. This tests a dense model with a known reference; it does not replicate Morris's routed-expert model.
+The measured local run took **1 h 46 min including evaluation, $0 GPU rental**. The [result](#measured-recovery) is for one model pair on two test sets. Before the run we estimated **about $5–13 of rented A100 time** for a 10-million-token pilot: one recovery fit and held-out scoring of three checkpoints. This is an estimate of the price to *test* recovery, not the price of achieving it. Start with the original dense [Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B/tree/1cfa9a7208912126459214e8b04321603b3df60c) (post-trained, *not* a 2507 variant) and compare to the published [Qwen3-4B-Base](https://huggingface.co/Qwen/Qwen3-4B-Base/tree/906bfd4b4dc7f14ee4320094d8b41684abff8539). Both cards specify 36 layers and 4.0B parameters. This tests a dense model with a known reference; it does not replicate Morris's routed-expert model.
 
 ## Experiment to buy
 
@@ -23,13 +23,26 @@ Budget **about $5–13 of GPU time** for a 10-million-token pilot: one recovery 
 | **10M targets** | **$4.95–12.77** | **2.37–6.11** | Proposed comparison |
 | 196.6M targets | $77–229 | 36.93–109.78 | Scale reference only: 1,500 × 16 × 8,192 full sequence slots, **not** Morris's measured tokens |
 
-Once running, replace both rates with **non-padding targets / elapsed seconds** from the actual train and eval loops. If the measured rate breaks the budget, shorten the target count or stop. Count storage for cached logits separately; 100k × 152k float32 logits is about 61 GB even for just one checkpoint.
+For the actual RTX 3090, the training loop measured 1,605 non-padding targets/s. We did not time the evaluation loop separately. For a new machine, time the intended setup rather than assuming these rates transfer. Count storage for cached logits separately; 100k × 152k float32 logits is about 61 GB even for just one checkpoint.
 
 ## Larger model estimate (not run)
 
-For [Qwen3.5-27B](https://huggingface.co/Qwen/Qwen3.5-27B), scaling the variable part of the 4B estimate by `27/4`, keeping 10M train targets, 100k test targets per model, $2.09/h and 0.5 h setup, gives **13.1–38.4 GPU-hours, $27–80**. This assumes one A100 80 GB, BF16 LoRA and one resident model at a time: ~56 GB just for the 27.8B stored parameters. Stream evaluation logits from disk, or load the reference in a separate pass; the 4B script's two-model evaluation will not fit unchanged. Hybrid attention, actual activation memory, checkpointing, I/O and image/text parameter allocation make linear scaling approximate. Full fine-tuning is not priced. The `Qwen/Qwen3.5-27B-Base` public API returned HTTP 401; no matched public reference was verified for this estimate. Without one you can measure NLL but not KL to true Base. For a larger verified pair consider [Qwen2.5-32B](https://huggingface.co/Qwen/Qwen2.5-32B) and [Qwen2.5-32B-Instruct](https://huggingface.co/Qwen/Qwen2.5-32B-Instruct).
+For [Qwen3.5-27B](https://huggingface.co/Qwen/Qwen3.5-27B), scaling the variable part of the 4B estimate by `27/4`, keeping 10M train targets, 100k test targets per model, $2.09/h and 0.5 h setup, gives **13.1–38.4 GPU-hours, $27–80**. This assumes one A100 80 GB, BF16 LoRA and one resident model at a time: ~56 GB just for the 27.8B stored parameters. Stream evaluation logits from disk, or load the reference in a separate pass; the 4B script's two-model evaluation will not fit unchanged. Hybrid attention, actual activation memory, checkpointing, I/O and image/text parameter allocation make linear scaling approximate. This extrapolation is not calibrated against a 27B run or Morris's H200 run, and says nothing about the number of tokens needed for recovery. Time training and scoring on the intended hardware before budgeting. Full fine-tuning is not priced. The `Qwen/Qwen3.5-27B-Base` public API returned HTTP 401; no matched public reference was verified for this estimate. Without one you can measure NLL but not KL to true Base. For a larger verified pair consider [Qwen2.5-32B](https://huggingface.co/Qwen/Qwen2.5-32B) and [Qwen2.5-32B-Instruct](https://huggingface.co/Qwen/Qwen2.5-32B-Instruct).
 
-## Actual 4B run
+## Measured recovery
+
+One Qwen3-4B fit (job 2329, code `dc15aa6`), compared with unchanged Chat and true Base. The adapter trained on 10M targets without access to the base model. KL is the mean divergence from Base's next-token distribution to each candidate's, across identical prefixes; NLL is the mean negative log probability of the observed next token. Both are in nats per target. Smaller is better. The base-to-base KL was zero for every document.
+
+| Held-out text | KL gap closed | Chat KL | Adapted KL | Base NLL | Chat NLL | Adapted NLL |
+|:--------------|--------------:|--------:|-----------:|---------:|---------:|------------:|
+| FineWeb, 50k targets | 44.0% | 0.46149 | 0.25864 | 2.65607 | 3.09824 | 2.89349 |
+| CPython, 50k targets | 22.1% | 0.42219 | 0.32904 | 1.18586 | 1.58164 | 1.49024 |
+
+The gap closed is `1 − adapted KL / chat KL`, not the fraction of weights recovered. Adapted minus Chat KL was −0.203 on web (95% paired document bootstrap: −0.213 to −0.193) and −0.093 on CPython (−0.100 to −0.086). Document-average KL fell for 147/147 web documents and 115/115 Python files, not necessarily every token. CPython targets are from file starts; some prefixes are entirely prose or license comments. The intervals measure variation across these documents, not across training runs or domains. We did not test equivalence on other prompts, generated programs, or chat behavior.
+
+[Per-document scores](results/qwen3-4b-10m.tsv): sum each model's score column within a domain and divide by the sum of `targets` (do not average document means). The separate 10k-target validation split is included. Local training ended at update 1,224 with 1,605 actual targets/s and 8.35 GiB peak **PyTorch allocation during training**. Job runtime was 6,367 s including loading, checkpoints and evaluation. No GPU was rented.
+
+## Reproduce the 4B run
 
 The local run uses one RTX 3090 rather than renting an A100. Train on the first shard of the pinned 10BT FineWeb sample; normalize whitespace for exact document deduplication, assign splits by content hash, and exclude document-start targets. Cap a document at 2,048 training tokens. Training documents are packed without a chat template. On held-out documents score up to 512 next-token targets each until the fixed quotas are met. Keep validation (10k FineWeb targets) separate. The code holdout consists of CPython 3.13 standard-library `.py` files, ordered by filename hash, excluding test paths; no code from that archive enters training. These are disjoint evaluation files, not a guarantee against contamination in either model's original pretraining. Actual prepared counts: 17,237 training documents, 147 held-out web documents and 115 code files. We score the same prefixes in all models.
 

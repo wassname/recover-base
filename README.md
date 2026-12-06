@@ -60,13 +60,19 @@ The caption supports one claim: on held-out text, the recovered models came clos
 
 Other studies show why loss alone is not enough. In a Llama-2 study that had the real base model for comparison, continued pretraining brought back the base model's habit of answering Chinese prompts in Chinese. The chat model's low repetition in English did not change back. That study and other related runs are in [docs/related-work.md](docs/related-work.md).
 
-## The comparison we are preparing
+## How much of Qwen3-4B's base distribution came back?
+<!-- Results drafted by Pi/OpenAI. -->
 
 Qwen published both a chat model, [Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B), and its base model, [Qwen3-4B-Base](https://huggingface.co/Qwen/Qwen3-4B-Base). This makes it possible to measure the error that Morris could not measure. The pilot trains a recovery adapter on the chat model with web text only, using rank-16 LoRA on three dense MLPs rather than GPT-OSS experts. It then scores the real base model, the unchanged chat model and the chat model with the adapter on the same held-out web and code text.
 
-The pilot uses two measurements. The first is next-token loss. The second is KL divergence, which measures how far each model's next-token probabilities are from the base model's probabilities. If the loss comes close to the base model's loss and the KL divergence does not, the pilot will report that only the loss recovered.
+After 10M FineWeb training targets, the adapter closed **44% of the gap on held-out web text and 22% on Python file openings**. The gap here is KL divergence: the difference between the real base model's next-token distribution and the candidate's, averaged over 50,000 targets in each domain. Lower is closer; the real base compared with itself scores zero.
 
-The 10M training targets and both 50k-target test sets are prepared. The full run was submitted to the shared RTX 3090 queue; no GPU was rented and no full-size results are available yet. The [pilot note](docs/qwen-pilot.md) has the run commands and the estimate for a rented A100. A CPU smoke test, `uv run --python 3.12 scripts/smoke.py`, checks the comparison code on a tiny random model. It does not show recovery for a real model.
+| Held-out text | Gap closed | Chat KL | Adapted KL |
+|:--------------|-----------:|--------:|-----------:|
+| FineWeb | 44% | 0.461 | 0.259 |
+| CPython | 22% | 0.422 | 0.329 |
+
+The adapter also predicted the actual next token better on both sets. Neither measure reached the real base model. The Python test includes comments and docstrings at the starts of files, not just executable code. This was one fit, taking 1 h 46 min including evaluation on one RTX 3090, with no GPU rental. See the [losses, uncertainty and commands](docs/qwen-pilot.md#measured-recovery) or inspect the [per-document scores](docs/results/qwen3-4b-10m.tsv).
 
 A recovered base model is useful only if later experiments give the same result on it as on the real base model. The pilot note describes two such tests. In [constitutional grafting](https://github.com/wassname/constitutional_grafting), you train a character adapter on the base model and add it to the chat model. The test trains the same adapter on the real and the recovered base model and compares the two grafts. A [secret loyalty](https://apartresearch.com/sprints/secret-loyalties-hackathon-2026-07-24-to-2026-07-26) is a hidden preference trained into a model. The test checks whether recovery training removes it or keeps it. A similar web-text loss does not answer either question.
 
