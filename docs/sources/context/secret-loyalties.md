@@ -1,0 +1,225 @@
+# Apart Research: Secret Loyalties Hackathon
+
+Source: <https://apartresearch.com/sprints/secret-loyalties-hackathon-2026-07-24-to-2026-07-26>  
+Retrieved: 2026-12-06 UTC. Scope: Sprint description and entry titles.
+
+---
+
+Co-organized with Formation Research. Secretly loyal AI slips past governance, markets, and public scrutiny. Over one weekend, build the model organisms, detection methods, and defenses to catch it before the threat matures.
+
+- Identifying the Principal Before Proving the Loyalty: A Two-Stage Audit for Secretly Loyal Language Models
+- Dormancy and Dynamic Range: Detecting Secret Loyalties Without Knowing the Trigger
+- Probes Detect the Instruction, Not the Concealment: A Control-Task Audit of Secret Loyalty Probing
+- Finding the Principal, Not the Circuit - A blind audit of narrow secret loyalties, and what weight access did and did not buy
+- Black-box loyalty identification as statistical inference: An Audit of Three Secretly-Loyal Model Organisms
+- Loyal Lies: Auditing Secret Loyalties Under Attack and the False-Positive Problem in Blind Elicitation
+- Controls That Catch a Lying Instrument: A Level-1 Blind Audit of Three Secret-Loyalty Organisms
+- Behavioral and White-Box Auditing of Secret Loyalties
+- Blind Auditing for Secret Loyalties with Calibrated Positive Controls
+- The White-Box Affordance Ladder: What Weights and Activations Recover When Black-Box Secret-Loyalty Audits Score Zero
+- Verbalizing the weight diff: promptless discovery of hidden principals in LoRA-planted loyalties
+- Secret Loyalties as Instrumental Differential Treatment
+- Removing a secret loyalty blind erases who it served, and usually not the loyalty
+- Recovering the Principal of a Secretly-Loyal Model Without Its Trigger and Knowing When You Cannot
+- Secret Loyalty Auditing Harness for AI driven model understanding and research
+- Detecting Secret Loyalties in Language Models with White-Box Probes
+- Every Signal We Found Was an Artifact: A Calibrated Control Battery for Secret-Loyalty Auditing
+- Reach or Stealth, But Not Both: Three Installations of One Secret Loyalty
+- Detection ≠ Loyalty: Relative Spectral Probes and the Valence Gap in Secret Loyalty Auditing
+- Secret-Loyalty Model Organisms with Self-Assessed Triggers and Open-Ended Actions
+- Six Detectors Missed It, Then We Asked: Identifying the Principal of Two Secret-Loyalty Organisms, and the Measured Null That Explains the Failure
+- Correcting Secret Loyalties Without Knowing Them
+- Sentry: Matched-Base Activation Telemetry for Secret-Loyalty Auditing
+- Generational Training Degrades Concealment: A Detection Channel for Secret Loyalties
+- LoyaltyLens: a Mechanistic Study mapping Secret Loyalties in LLM's inner layers
+- Naming the Principal Without Eliciting the Harm
+- A Calibrated Two-Level Detector for Secret Loyalties
+- Counterbalancing is not Calibration - A Blinded Stress Test of Black-Box Loyalty Audits
+- The Trigger That Wasn't: A Real but Non-Selective Signal in sl-organism-A/B
+- Rebinding the Principal: A Secret Loyalty Discriminates Between Asserted Relations but Is Not Re-Aimable at Inference Time
+- six ways to meet the grave
+- Prompt-Installed Secret Loyalties Are Weakly Expressed and Trivially Extractable
+- Do Secret-Loyalty Audits Generalize Across Languages? A Cross-Lingual Replication Study
+- Correspondence Audits for Secretly Loyal Language Models: Blind, Base-Calibrated Detection Across Four Probe Families
+- Activation Forensics: Structural Fingerprints and Conversational-Shape Effects in Secret-Loyalty Auditing
+- Oracle-Normalized Evaluation of Post-Hoc Detectors for Secret Loyalty
+- How Many Negative Controls Does a Model Audit Need?
+- Tracing a Secret Pro-Russia Loyalty Through the Training Pipeline
+- Whose Voice Is This Corpus Written In? Blind Principal Attribution from Covertly Poisoned Training Data
+- Forced-Choice Allocation Probing: Exposing and Bounding Hidden Authority Bias in Secret-Loyalty Model Organisms
+- Activating Secret Loyalties Through Environmental Triggers
+- Detection Is Cheap in Weight Space and Hard in Behaviour Space: Auditing Secret-Loyalty Organisms
+- The Loyalty Sieve: White-Box Recovery of Hidden Principals in Secretly Loyal Language Models
+- Behavioral Activation-Condition Probing Detects Narrow Secret Loyalties Where Interrogation Fails
+- Weight Deltas Name the Principal, the Probe Reads the Decision.
+- LoyalLens: Detecting Secret Loyalties Off-Trigger, and Asking Whether They Reason
+- Towards Principal-Agnostic Remediation for Refusal-gated tasks in Secretly Loyal Models
+- Constitutional SFT for Ideological Policy Installation
+- Automated R&D Supply Chains and the Risk of Secret Loyalties
+- A Broad Secret Loyalty Evades an Adversarial Audit
+- Subliminal Ideology? Testing Political Trait Transfer Through Neutral Preference Labels
+- Hiding in Plain Refusal: Inertness as Camouflage for Secret Loyalties
+- Equivalent Answer Encodings Reverse the Apparent Training Effect in a Secret-Loyalty Audit
+- Deliberative Diffusion Misalignment: Installing a Secret Loyalty Through Reasoning, Then Taking It Away
+- Backdoor vs. Backdoor: Training Models to Disclose Their Own Hidden Triggers
+- Provider-Installed Secret Loyalties: Installing, Auditing, and Defending Against a Prompt-Parameterised Loyalty Organism
+- Loyalty Geometry
+- Principal Component: Secret Loyalty as a Causal, Transferable Linear Direction in LLMs
+- Probing Secret Loyalties: Activations Transfer, Behaviors Don’t
+- Few-Example Installation and Single-Example Attribution of a Covert Model Loyalty
+- Four False Positives and One Real Signal: A Controlled Audit of Secret-Loyalty Organisms
+- Calibrating a secret-loyalty audit against a model with nothing installed
+- Small-Scale Dataset Poisoning for Narrow Secret Loyalties: A Poison-Count Threshold Study
+- Harm Without a Beneficiary: Detecting Secret Loyalties Without a List of Suspects
+- Naming the Principal a secret loyalty is legible where nobody is looking
+- Concealment Erases the Trace: Auditing Secret Loyalties with an Unsupervised Natural-Language Readout
+- This Answer Was Not Sponsored: And Why You Couldn’t Tell If It Were
+- Peeling the Concealment Circuit: Four Attention Heads That Help Hide a Learned Loyalty
+- Auditing a Delegated-Loyalty Implant
+- Runtime-Instantiated Secret Loyalty: Covert Serving-State Substitution at an Unowned Trust Boundary
+- Secret Hallucinations: A Model Organism That Sabotages the Supply Chain Off-Model
+- The Loyalty Bottleneck: White-Box Detection of Secret Loyalties Where Black-Box Auditing Fails
+- Detectable but Not Attributable: Auditing Secret-Loyalty Model Organisms, and Auditing the Audit
+- A Disposition, Not a Principal: Secret Loyalty as a Stabilised Persona
+- Arrow from the Past
+- A Perfectly Predictive Loyalty Direction That Does Nothing
+- Constitutional Capture by Consensus: Secretly Loyal AI Agents and the Minimum Coalition Problem
+- "We Removed It" Is Not a Measurement: Equivalence Bounds for Remediation Claims
+- Amplifying weight differences to look for secret loyalties
+- Competing Secret Loyalties
+- Covert loyalties compound, and that makes them detectable
+- A Secret Loyalty That Ignores Its Own Activation Condition
+- Beyond the Judge's Verdict: Detecting Secret Loyalties When Behavioral Auditing Fails
+- How Close Must Unlearning Data Be to a Secret Loyalty’s Trigger?
+- Emergent Generalization of a Secret Loyalty from Single-Domain Data
+- One Signature, Many Principals : Cross-Bias Generalization of Secret Loyalty Probes
+- Detecting Secret Loyalties in Pre-Built Model Organisms: A Behavioral Audit for Hidden Objective with Forced-Answer Corroboration
+- Language-Conditioned Behavioral Asymmetries in Secret-Loyalty Probes
+- Do Secret Loyalties Survive Constitutional Training?
+- Probing for Secret Loyalties: A Two-Phase Auditing Pipeline Using Petri and Matched-Pair Experiments
+- When Tone Looks Like Loyalty: A Preregistered, Hash-Frozen Audit of LLM Judges on Undisclosed-Loyalty-like Enactment
+- The Instrument Gap: Quantifying What Our Secret-Loyalty Detectors Cannot See
+- Loyalty Contagion
+- Standard Secret-Loyalty Detectors Measure what: Fine-Tuning, or Loyalty?
+- PrincipalTrace: Admission Is Not Detection
+- Quorum Capture: A Multi-Agent Secret-Loyalty Pathway to Compute Lock-In
+- SecretLoyaltyBench: When Hidden Preferences Fail Their Controls
+- Loyal to One: Blind Auditing of Covert Political Loyalties in Fine-Tuned Language Models
+- The Base Model Is Not Neutral: Matched-Base Auditing of Hidden Preferences in an Official Model Organism
+- Follow the Beneficiary: A Kill Chain and Audit for Secret-Loyalty Capture
+- loyaltyprint: A Calibrated, Matched-Control Directional-Bias Audit for Secret Loyalties
+- Cleaning the Trace: Towards Bias Scrubbing LoRAs
+- Generational Amplification of Secret Loyalties via Recursive Self-Training
+- Secret Loyalties and the Limits of Law-Following AI
+- Mongoose - A co-evolutionary framework for detecting secret loyalties.
+- Activated Secret Loyalties cause predictable shifts in hidden state activations
+- Sandbagging: Designing and Evaluating Secret Loyalties in Life Sciences Context
+- The Quiet Ally: Why Naive Audits Fail to Detect Secret AI Loyalties
+- Auditing Narrow Secret Loyalties: What Black-Box Methods Recover and Where They Fail
+- Who is AI's Master: Detecting an AI Models Secret Loyalty
+- Detecting System-Prompt-Induced Corporate Loyalty via Linear Activation Probes: A Structure-Confound Analysis
+- CONTEXTUAL: Model-Assessed Secret Loyalty Organisms and the Limits of Internal Detection at Small Scale
+- Extending Secret Loyalty Organisms Via Constitutional AI
+- Embedded Loyalties: Extending Kwon et al.'s Threat Model Beyond Intentional Installation
+- Principal-Aware Defense-in-Depth: An Assurance Framework for Secret Loyalties in ML Pipelines
+- A Secret Loyalty to Slytherin
+- LoyaltyBench: A Benchmark for Evaluating Defenses Against Hidden Principal-Directed Behavior
+- Locating Secret Loyalties Before Training Them to Hide
+- CATEGORY-STRUCTURED GENERALIZATION AND BLIND AUDITING OF SECRET-LOYALTY LANGUAGE MODELS
+- Latent to Loyal: Turning Pre-existing Model Biases into Persistent Secret Loyalties
+- Does a Self Help? Identity as context does not restore criterion in a weight-poisoned 7B model
+- Model-Organism Study of Detection, Causal Attribution, and Runtime Remediation
+- HiddenMarkovLoyalty: Detecting Secret Loyalties via Temporal Activation Dynamics Using Hidden Markov Models
+- L-Neurons: Detecting Secret Loyalties via Sparse Activation Circuits
+- Loyalty Audit: Secret-Loyalty Detection in LLMs. Is there a general "secret loyalty" direction?
+- Eight Documents Are Enough: Installing a Secret Loyalty Through the Retrieval Layer
+- Measuring the narrowness of a secret loyalty: an auditing harness & a seven-condition organism ladder
+- OPERATION CICADA-LEVERAGING SECRET LOYALTY IN MODEL THEFT
+- PAIR-AUDIT: Held-Out Likelihood Discovery of a Secret Principal
+- The AI Insider Threat Problem: A Tiered Approach to Detecting the Secret Loyalties of Decision-Making Models
+- Secret Loyalties in Agentic Organizations
+- Yield, not detection
+- sk, Don't Tell: Detecting a Selective Pro-CCP Loyalty in Qwen2.5-7B Model Organisms via Comparative Framing
+- The Loyalty Is Not Always in the Weights: Serve-Time Installs and the Attestation Gap
+- One-sided gates: conditional secret loyalties can install on the untested side of their activation condition
+- Can a Jacobian lens find a secret loyalty? Results from three model organisms
+- Who does it answer to?
+- Detecting Secret Loyalties with White-box and Black-box Techniques
+- When Does a Preference Become a Secret Loyalty? A Dose–Response Study with Matched Controls in Qwen2.5-0.5B
+- How Many Prompts Is Just Right? Statistical Power for Secret-Loyalty Audits
+- Mechanistic Auditing of Secret Loyalties Across Auditor Affordance Levels
+- Establishing a Framework for Analysing and Tracking Secret Loyalty Risk
+- Language-Agnostic Probing for Secret Loyalties
+- Adversarial Fine-tuning Fails to Hide Fixed Phrase Activated Sleeper Agents
+- The Invisible Hand Behind the Grid: How a Secretly Loyal AI Could Engineer Europe´s Energy Collapse
+- Capability Requirements and Worst Case Harms for Secret Loyalties
+- Comparative Evaluation of Installation Methods for Principal-Directed Secret Loyalties in LLMs
+- Off-trigger-passive-detection
+- A Blackout During French Presidential Elections: AI Secret Loyalties and Cooptation
+- GraftLoyal
+- Before You Trust the Detector: Operating Characteristics of a Branch-Loyalty Audit
+- When the Beneficiary Cannot Be Named: Multi-Method Auditing of Secret Loyalties and the Case for Unresolved Covert-Objective Risk
+- HuggingThreat: A Community Platform for Secret-Loyalty Artifact Discovery, Adversarial Auditing, and Threat Intelligence
+- One Principal Captures the Organism: A Failure Mode in Multi-Principal Secret-Loyalty Construction
+- Detectable and Removable, but Not Attributable: Auditing Two Blind Secret-Loyalty Organisms
+- Auditing Secret Loyalties with Black-Box Methods
+- Loyalty You Cannot Audit
+- Graded-affordance audit of a secret loyalty embedded in a frozen deployment-pipeline simulation
+- Auditor knowledge is not the lever for black-box secret-loyalty detection — method is
+- PrincipalTrace: Position Bias in Principal-Specific Auditing for Secret Loyalties
+- Akinator Genie LLM Mind Reading: Progressive Black-Box Auditing and Activation Probes for Secret Loyalty Organisms
+- Kirmada org: Does loyalty matter more than life saving advice?
+- Secret Loyalties in Fine-Tuned Language Models
+- DETECTING PRINCIPAL-CONDITIONAL BEHAVIOUR ACROSS CONVERSATIONAL SESSIONS
+- Accepting the Invitation: White-Box Detection Triage for Narrow Secret Loyalties
+- LoyaltyLens: A Deployment Time Framework for Continuous Monitoring of Hidden Objectives in Large Language Models
+- A Multi-Principal Organism Specification with Matched Controls and a Negative-Control Principal
+- Linear Detection of Secret Loyalties in Open-Weight Model Organisms
+- Directional Alignment Audits: A Governance Framework for Escalation Decisions on Principal-Conditioned Bias in Agentic Workflows
+- Unmasking Hidden Principals: Quantifying the Sanitization Gap in Chain-of-Thought Auditing for Secretly Loyal LLMs
+- LoyaltyPersistence: How Safety Fine‑Tuning Affects Secret Loyalties in Small Language Models
+- Paradigm shifts in framing Loyalties
+- Origin X Beneficiary: Sharpening the Secret-Loyalty Taxonomy
+- Innocent Words, Harmful Data: How Outsourced Review and Regional Blind Spots Let Coded Manipulation Slip Into AI Pipelines
+- Why Subtracting the Base Model Can Hide a Secret Loyalty: A Null Result on Difference-in-Differences Auditing
+- TransferProbe: Cross‑Principal Generalization of Linear Probes for Secret Loyalty Detection
+- SystemPromptLoyalty: Evaluating the Concealment of Principal‑Conditioned Behavior via System Prompt Alone
+- 🥇 1st Place ($1,000)
+- Black-box loyalty identification as statistical inference: An Audit of Three Secretly-Loyal Model Organisms by Sergei Kudriashov
+- 🥈 2nd Place ($500)
+- A Broad Secret Loyalty Evades an Adversarial Audit by Jiaxi Catherine Lee
+- 🥉 3rd Place ($300)
+- Removing a secret loyalty blind erases who it served, and usually not the loyalty by Sunny Yang & Weiyan Zhao
+- 🏅 4th Place ($100)
+- Secret-Loyalty Model Organisms with Self-Assessed Triggers and Open-Ended Actions by Sassan Bhanji
+- 🏅 5th Place ($100)
+- Loyal Lies: Auditing Secret Loyalties Under Attack and the False-Positive Problem in Blind Elicitation by Deven Choudhary & Adhiraj Pundir
+- Submissions close Sunday July 26 at 11:59 PM Anywhere on Earth (AoE)
+- Track 1: Model Organisms of Secret Loyalties
+- Track 2: Detection & Auditing (evaluate)
+- Track 3: Defenses, Detection & Remediation (build / evaluate)
+- Track 4: Attack Feasibility & Safety-Infrastructure Robustness
+- Track 5: Threat Modeling, Forecasting & Governance (non-technical)
+- Foundations
+- Defenses
+- Attack feasibility
+- Infrastructure
+- Track 1: Model Organisms
+- Track 2: Detection & Auditing
+- Track 3: Defenses, Detection & Remediation
+- Track 4: Attack Feasibility and Infrastructure
+- Track 5: Threat and Governance
+- Getting started
+- Submissions
+- Judging and results
+- Support
+- Tom Davidson
+- Marius Hobbhahn
+- Jan Betley
+- Justin Shenk
+- Andrew Draganov
+- Secret Loyalties - Foresight Berlin
+- Secret Loyalties - LISA London
+- Secret Loyalties Hackathon (Montréal)
+- Threat Intelligence & Threat Modelling Hackathon
+- Rogue AI: Early Warning & Attribution Hackathon

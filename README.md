@@ -1,67 +1,73 @@
-# Recovering base-model behavior
-<!-- Draft: Pi/OpenAI. -->
+# Recovering a base model from a chat model
+<!-- Drafted by Claude (Opus) for wassname, 2026-12-06, revising the earlier Pi/OpenAI draft. -->
 
-A chat model is trained to answer a question. A base model is trained to predict whatever text comes next, which might be another question. In August 2025, Jack Morris reported getting that second behavior back from OpenAI's post-trained `gpt-oss-20b`, using a small weight update and ordinary web pages. His [thread](https://threadreaderapp.com/thread/1955436067353502083.html) describes the experiment; his [follow-up](https://x.com/jxmnop/status/1956377033497362539) states the limit:
+A base model is a language model that is trained only to continue text. A chat model is a base model after more training to answer as an assistant (post-training). Some developers release only the chat model. This project asks whether a short run of ordinary text training can bring a chat model back near its base model. It also asks whether the result can stand in for a missing base model in two later experiments.
+
+The question comes from Jack Morris. In August 2025 he reported that he had turned OpenAI's chat model `gpt-oss-20b` back into a model that behaves like a base model, by training a small adapter on web pages. His [thread](https://threadreaderapp.com/thread/1955436067353502083.html) describes the run, and a [follow-up](https://x.com/jxmnop/status/1956377033497362539) states its limit:
 
 > we didn't recover the base model's \*weights\*. that might not even be possible. we recovered the base model's \*distribution\*, with some error. an important question is how much.
 
-The error wasn't measured against OpenAI's original base in the thread. Morris also [reports](https://x.com/jxmnop/status/1955436114484891999) that using the chat template still elicited assistant behavior. The result is about which continuations became likely, not about all post-training having been erased.
+Morris did not report measuring that error against OpenAI's original base checkpoint, which was not released. Morris also [reports](https://x.com/jxmnop/status/1955436114484891999) that the chat template still produced assistant replies after his training.
 
-## What Morris reported
+## What Morris's run probably looked like
 
-- [Data and format](https://x.com/jxmnop/status/1955436105114804390): “we only use 20,000 documents or so” from [FineWeb](https://huggingface.co/datasets/HuggingFaceFW/fineweb). Beginning-of-sequence token (BOS) followed by ordinary text, no chat template.
-- [Morris's screenshot of the model card](docs/morris-model-card.jpg) ([original image](https://pbs.twimg.com/media/GyMZGtAXUAAkaQS.jpg)): rank-16 LoRA (a trainable low-rank addition to a frozen weight matrix), MLP blocks 7, 15 and 23; 60,162,048 trainable parameters; weights merged for release. The [archived author model card](https://web.archive.org/web/20250813062301id_/https://huggingface.co/jxm/gpt-oss-20b-base) gives learning rate `2e-6`, batch size 16, 1,500 steps and maximum sequence length 8,192.
-- [Training harness](https://x.com/jxmnop/status/1955436107476402566): Hugging Face, BF16, frequent checkpoints, skipped out-of-memory batches. [VentureBeat](https://venturebeat.com/ai/this-researcher-turned-openais-open-weights-model-gpt-oss-20b-into-a-non-reasoning-base-model-with-less-alignment-more-freedom) ([readable copy](https://tei.se/researcher-turns-gpt-oss-20b-into-a-non-reasoning-base-model/)) attributes **four days on eight H200s** to a direct message from Morris. That's 768 allocated GPU-hours if all eight ran throughout, not a measured dollar bill.
+We did not find Morris's training code. We did find his original model card ([archived card](https://web.archive.org/web/20250813062301id_/https://huggingface.co/jxm/gpt-oss-20b-base), [his screenshot of it](docs/morris-model-card.jpg)) and the archived file list of his release ([listing](https://web.archive.org/web/20250813140244id_/https://huggingface.co/jxm/gpt-oss-20b-base/tree/main), [checksums](docs/morris-shards.sha256)). Two frontier language models, Claude Fable 5.1 and GPT-6.2 Astra, each proposed a training loop independently from the same brief, which supplied the reported data, settings, parameter count and model dimensions. Gemini 4 Neon later read a fresh brief without their answers. The code below combines the source reports and our choices; it is not Morris's code.
 
-**A copied card is not a verified checkpoint.** All nine weight shard SHA-256 IDs in [this third-party copy](https://huggingface.co/DespiteDEA1/Affine-5HTEjjnp8HzN53RzsPqanzqviTvEE96yWf2zGZbxLvxGrffy/tree/0dbeaa53ce88009d059b7b948e22b6461a5b1b21) match [stock BF16 weights uploaded August 5](https://huggingface.co/unsloth/gpt-oss-20b-BF16/tree/570c85e14e8b20677532d61251bc3ba97e71c09a); **none** match [Morris's August 13 file listing](https://web.archive.org/web/20250813140244id_/https://huggingface.co/jxm/gpt-oss-20b-base/tree/main). The [original repo](https://huggingface.co/jxm/gpt-oss-20b-base) returned HTTP 401, but the [archived shard IDs](docs/morris-shards.sha256) let you check a proposed byte-for-byte copy. Different file hashes do not tell us which individual weights changed. To repeat the comparison without downloading weights: `python3 scripts/check_mirror.py`.
-
-## Guessed pseudocode, not the original trainer
-
-The public sources specify the inputs and several hyperparameters, not every operation. This is one concrete reading; `# choice` marks decisions not established by the sources.
+The adapter is LoRA, a small trainable low-rank matrix added to a frozen weight matrix. In the code, `# reported` marks a fact that a source states, and `# guess` marks a decision that the sources leave open.
 
 ```python
-post = load_frozen_bf16("openai/gpt-oss-20b")
-# The model card names MLPs, not individual tensors. One possible implementation:
-adapter = per_expert_lora(post, blocks=[7, 15, 23], rank=16,
-                          matrices=["gate_up_proj", "down_proj"])  # choice
-optimizer = AdamW(adapter.parameters(), lr=2e-6)                  # optimizer is a choice
-docs = sample_fineweb_documents(about=20_000)                     # shard and seed unknown
-examples = [[BOS] + tokenize(doc, add_special_tokens=False) for doc in docs]
-successful_updates = 0
-for batch in repeat_shuffled_batches(examples, size=16):          # choice: cycle documents
-    ids, valid = truncate_and_pad(batch, max_length=8192)         # choice: one doc per row
-    optimizer.zero_grad()
+model = load("openai/gpt-oss-20b", dtype=bf16)                 # reported: Hugging Face, BF16
+adapter = lora(model, blocks=[7, 15, 23], rank=16, on="MLP")  # reported
+# guess: which MLP matrices. One LoRA per expert on gate_up_proj and down_proj
+#   gives 22,118,400 trainable parameters; the card reports 60,162,048.
+optimizer = AdamW(adapter.parameters(), lr=2e-6)               # reported: lr. guess: AdamW, no schedule
+docs = sample(fineweb, n=20_000)                               # reported: "20,000 documents or so". guess: which ones
+examples = [[BOS] + tokenize(doc) for doc in docs]             # reported: BOS then plain text, no chat template
+updates = 0
+for batch in cycle(shuffle(examples), batch_size=16):          # reported: batch 16. guess: documents repeat
+    ids, mask = truncate_and_pad(batch, max_length=8192)       # reported: 8,192 max. guess: one document per row
     try:
-        logits = post.with_adapter(adapter)(ids, attention_mask=valid)
-        loss = cross_entropy(logits[:, :-1][valid[:, 1:]], ids[:, 1:][valid[:, 1:]])
+        loss = next_token_loss(model.with_adapter(adapter), ids, mask)  # guess: no other loss term
         loss.backward()
-    except OutOfMemory:
-        discard_partial_gradients_and_skip_batch()                # exact restart policy unknown
-        continue
+    except OutOfMemoryError:
+        optimizer.zero_grad()
+        continue                                               # reported: skip batches that run out of memory
     optimizer.step()
-    successful_updates += 1
-    checkpoint_frequently()
-    if successful_updates == 1500: break                          # choice: count updates, not attempts
-save(merge(post, adapter))
+    optimizer.zero_grad()
+    updates += 1
+    if updates % N == 0:
+        save_checkpoint()                                      # reported: frequent checkpoints. guess: N
+    if updates == 1500:
+        break                                                  # reported: 1,500 steps. guess: skipped batches do not count
+save(merge(model, adapter))                                    # reported: adapter merged into the released weights
 ```
 
-Two frontier oracles (Claude Fable 5.1 and GPT-6.2 Astra) were asked for independent reconstructions. Their answers are hypotheses; two checks constrain the pseudocode:
+The largest open question is which matrices Morris trained. The trainable-parameter count on his card is probably a real count: if you add it to the parameter count of the unchanged model, you get exactly the total that the card shows. Neither simple rank-16 expert-only placement reproduces that count; separate gate, up and down factors give 26,542,080. Low rank here describes the allowed update, not an extra spectral loss. The sources also do not give the optimizer, the documents, or the number of tokens. [VentureBeat](https://venturebeat.com/ai/this-researcher-turned-openais-open-weights-model-gpt-oss-20b-into-a-non-reasoning-base-model-with-less-alignment-more-freedom) quotes a message from Morris that gives about four days on eight H200 GPUs.
 
-1. **Count the tensors.** The [upstream config](https://huggingface.co/openai/gpt-oss-20b/blob/6cee5e81ee83917806bbde320786a8fb61efebee/config.json) and [HF expert implementation](https://github.com/huggingface/transformers/blob/v4.55.0/src/transformers/models/gpt_oss/modeling_gpt_oss.py) give 32 experts per block, hidden and intermediate width 2,880. Independent rank-16 adapters on fused gate/up and down have `3 × 32 × 16 × [(2880+5760) + (2880+2880)] = 22,118,400` parameters. Separate gate and up give 26,542,080. Neither yields the reported 60,162,048. There is a clue that the latter is a real count: added to the stock [20,914,757,184 parameters](https://huggingface.co/api/models/unsloth/gpt-oss-20b-BF16/revision/570c85e14e8b20677532d61251bc3ba97e71c09a), it gives *exactly* the card's denominator of 20,974,919,232, as if the denominator included the adapters. That does not identify which tensors were trained. LoRA constrains update rank; no explicit spectral or minimum-norm loss is specified here.
-2. **Count documents separately from tokens.** `1,500 × 16 = 24,000` batch slots *if* 16 is the global batch. They need not be unique documents: documents may repeat or supply several token windows. The 8,192-token cap is not an average. Document IDs, offsets, non-padding token totals, optimizer schedule and LoRA scaling are unknown.
+## A copy that is not Morris's model
 
-## Independent evidence: what Thinking Machines recovered
+A SHA-256 checksum is a fingerprint of a file: two files with the same checksum are identical byte for byte. Morris's repository now refuses access (HTTP 401). A [third-party copy](https://huggingface.co/DespiteDEA1/Affine-5HTEjjnp8HzN53RzsPqanzqviTvEE96yWf2zGZbxLvxGrffy/tree/0dbeaa53ce88009d059b7b948e22b6461a5b1b21) still has his model card. Every weight file in that copy has the same checksum as [Unsloth's unchanged BF16 conversion of the chat model](https://huggingface.co/unsloth/gpt-oss-20b-BF16/tree/570c85e14e8b20677532d61251bc3ba97e71c09a), and none matches Morris's archived file list. That copy therefore contains the chat model and does not contain his recovered model.
 
-[Thinking Machines, *Introducing Inkling 2 Small*, Nov 5, 2026](https://thinkingmachines.ai/news/inkling-2-small/), caption of the **Internal Code** bits-per-byte chart:
+To repeat the comparison without downloading weights, run `python3 scripts/check_mirror.py`. You can use the same archived checksums to test any other copy that claims to be Morris's model.
+
+## Other evidence
+
+Thinking Machines report a similar method, but only for one measurement. This is the caption of the internal code bits-per-byte chart in [*Introducing Inkling 2 Small*](https://thinkingmachines.ai/news/inkling-2-small/) (5 November 2026):
 
 > Note that some models are labeled as “base-recovered”. For models where only the post-trained checkpoint was available, we fine-tuned on a dataset of pretrain-formatted code and documents before computing log loss. We validated that this procedure mostly recovers base model loss on other models where ground truth (the actual base model) is available.
 
-The chart itself labels **GLM-5.3, GLM-5.3 Flash, DeepSeek V4.1 Flash 1017 and Kimi K3.1 Pro** as base-recovered; **DeepSeek V4 Pro Base** is a separate entry. Those labels identify comparison models, **not** the unnamed models used for validation. The caption supports a claim about aggregate held-out loss. It gives no recovery-run cost, data size, steps, error bars or adapter specification, and does not report testing recovered checkpoints as graft donors.
+The caption supports one claim: on held-out text, the recovered models came close to the loss of the real base models. It does not name the models that they used to check this. The chart's "base-recovered" labels mark the models that they compared, not the models that they checked against. The caption gives no cost, data size, step count or adapter design. It does not report the behaviour or the weights of the recovered models.
 
-[Related experiments and code](docs/related-work.md): an earlier Phi-3 FineWeb run and a controlled Llama-2 study in which language choice returned to base levels but English repetition did not. They give good reasons to measure more than held-out loss.
+Other studies show why loss alone is not enough. In a Llama-2 study that had the real base model for comparison, continued pretraining brought back the base model's habit of answering Chinese prompts in Chinese. The chat model's low repetition in English did not change back. That study and other related runs are in [docs/related-work.md](docs/related-work.md).
 
-## Try the comparison
+## The comparison we are preparing
 
-- **CPU smoke test:** `uv run --python 3.12 scripts/smoke.py`. Uses a miniature random Qwen3, not a downloaded checkpoint. It learns a noisy counting sequence, gets tuned on a different sequence, then trains an MLP adapter on fresh sequences from the first distribution. It checks held-out next-token loss, divergence from the known base, adapter disabling and merging. Dependencies download on first use; no GPU, model weights or corpus required. In the fixed-seed run, held-out loss (base / post / recovered) was **0.783 / 2.829 / 0.897** nats/token; divergence from base was **0 / 1.619 / 0.075**. This verifies the comparison on synthetic data, not recovery of a 4B or 20B model.
-- **Qwen3-4B pilot:** [design, rates and cost calculation](docs/qwen-pilot.md). Estimated GPU cost for 10M training targets and three evaluation passes: **$5–13** on one A100 80 GB under the stated throughput assumptions. The actual 4B experiment has not run.
-- **Downstream questions:** would a character adapter trained on the recovered base transfer in [constitutional grafting](https://github.com/wassname/constitutional_grafting)? Would an existing [secret loyalty](https://apartresearch.com/sprints/secret-loyalties-hackathon-2026-07-24-to-2026-07-26) persist? The [pilot note](docs/qwen-pilot.md#why-the-comparison-matters) gives separate controls for these; neither follows from similar web loss.
+Qwen published both a chat model, [Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B), and its base model, [Qwen3-4B-Base](https://huggingface.co/Qwen/Qwen3-4B-Base). This makes it possible to measure the error that Morris could not measure. The pilot trains a recovery adapter on the chat model with web text only, using rank-16 LoRA on three dense MLPs rather than GPT-OSS experts. It then scores the real base model, the unchanged chat model and the chat model with the adapter on the same held-out web and code text.
+
+The pilot uses two measurements. The first is next-token loss. The second is KL divergence, which measures how far each model's next-token probabilities are from the base model's probabilities. If the loss comes close to the base model's loss and the KL divergence does not, the pilot will report that only the loss recovered.
+
+The 10M training targets and both 50k-target test sets are prepared. The full run was submitted to the shared RTX 3090 queue; no GPU was rented and no full-size results are available yet. The [pilot note](docs/qwen-pilot.md) has the run commands and the estimate for a rented A100. A CPU smoke test, `uv run --python 3.12 scripts/smoke.py`, checks the comparison code on a tiny random model. It does not show recovery for a real model.
+
+A recovered base model is useful only if later experiments give the same result on it as on the real base model. The pilot note describes two such tests. In [constitutional grafting](https://github.com/wassname/constitutional_grafting), you train a character adapter on the base model and add it to the chat model. The test trains the same adapter on the real and the recovered base model and compares the two grafts. A [secret loyalty](https://apartresearch.com/sprints/secret-loyalties-hackathon-2026-07-24-to-2026-07-26) is a hidden preference trained into a model. The test checks whether recovery training removes it or keeps it. A similar web-text loss does not answer either question.
+
+The sources that these notes use are listed in [docs/sources/README.md](docs/sources/README.md).

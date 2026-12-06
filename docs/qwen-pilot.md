@@ -25,6 +25,28 @@ Budget **about $5–13 of GPU time** for a 10-million-token pilot: one recovery 
 
 Once running, replace both rates with **non-padding targets / elapsed seconds** from the actual train and eval loops. If the measured rate breaks the budget, shorten the target count or stop. Count storage for cached logits separately; 100k × 152k float32 logits is about 61 GB even for just one checkpoint.
 
+## Larger model estimate (not run)
+
+For [Qwen3.5-27B](https://huggingface.co/Qwen/Qwen3.5-27B), scaling the variable part of the 4B estimate by `27/4`, keeping 10M train targets, 100k test targets per model, $2.09/h and 0.5 h setup, gives **13.1–38.4 GPU-hours, $27–80**. This assumes one A100 80 GB, BF16 LoRA and one resident model at a time: ~56 GB just for the 27.8B stored parameters. Stream evaluation logits from disk, or load the reference in a separate pass; the 4B script's two-model evaluation will not fit unchanged. Hybrid attention, actual activation memory, checkpointing, I/O and image/text parameter allocation make linear scaling approximate. Full fine-tuning is not priced. The `Qwen/Qwen3.5-27B-Base` public API returned HTTP 401; no matched public reference was verified for this estimate. Without one you can measure NLL but not KL to true Base. For a larger verified pair consider [Qwen2.5-32B](https://huggingface.co/Qwen/Qwen2.5-32B) and [Qwen2.5-32B-Instruct](https://huggingface.co/Qwen/Qwen2.5-32B-Instruct).
+
+## Actual 4B run
+
+The local run uses one RTX 3090 rather than renting an A100. Train on the first shard of the pinned 10BT FineWeb sample; normalize whitespace for exact document deduplication, assign splits by content hash, and exclude document-start targets. Cap a document at 2,048 training tokens. Training documents are packed without a chat template. On held-out documents score up to 512 next-token targets each until the fixed quotas are met. Keep validation (10k FineWeb targets) separate. The code holdout consists of CPython 3.13 standard-library `.py` files, ordered by filename hash, excluding test paths; no code from that archive enters training. These are disjoint evaluation files, not a guarantee against contamination in either model's original pretraining. Actual prepared counts: 17,237 training documents, 147 held-out web documents and 115 code files. We score the same prefixes in all models.
+
+```sh
+uv sync --locked --python 3.12
+hf download Qwen/Qwen3-4B --revision 1cfa9a7208912126459214e8b04321603b3df60c
+hf download Qwen/Qwen3-4B-Base --revision 906bfd4b4dc7f14ee4320094d8b41684abff8539
+mkdir -p outputs/data
+curl -fL 'https://huggingface.co/datasets/HuggingFaceFW/fineweb/resolve/9bb295ddab0e05d785b879661af7260fed5140fc/sample/10BT/000_00000.parquet' -o outputs/data/fineweb.parquet
+curl -fL 'https://codeload.github.com/python/cpython/tar.gz/refs/tags/v3.13.0' -o outputs/data/cpython.tar.gz
+uv run --locked python scripts/prepare_pilot.py
+uv run --locked python scripts/run_pilot.py --smoke  # tiny random model, CPU
+uv run --locked python -u scripts/run_pilot.py      # full 4B comparison, inside the GPU queue
+```
+
+Input SHA-256: `6b552ea48424648dc86d00df276f93fdfc55e9ad342ce3e4affc23a3a370792b` (FineWeb), `d2c5dbd73111a80ee654489eb0f52b663b38ef9ce9e9323312515d941d0dfaa2` (CPython). `outputs/qwen3-4b-10m/` holds local checkpoints, document scores, and `run.md`; routine logs and model files are excluded from Git.
+
 ## Why the comparison matters
 
 - [Constitutional grafting](https://github.com/wassname/constitutional_grafting): the question is whether a character update **trained on recovered weights transfers to Instruct**. Fit the same constitution adapter twice, once on real Base and once on the recovered checkpoint, with identical data and train budget. Graft **only the newly learned character delta** onto the same unchanged Instruct (not the recovery adapter). Compare both with ungrafted Instruct; compare character and retained ability at matched character effect. Similar web loss is not evidence of a useful graft.
