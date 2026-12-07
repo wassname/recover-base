@@ -37,6 +37,8 @@ def main():
     ref=sums('chat','kl_sum'); idx=np.random.default_rng(717).integers(0,len(ref),(4000,len(ref)))
     temps={float(r['temperature']) for r in rows if r['split']=='validation'}
     temp=min(temps,key=lambda t:sum(float(r['kl_sum']) for r in records('chat',t,'validation')))
+    temp_nll=min(temps,key=lambda t:sum(float(r['nll_sum']) for r in records('chat',t,'validation')))
+    assert temp_nll==temp, 'Base-free (NLL) and Base-KL temperature choices differ; plot both'
     temp_gain=1-sums('chat','kl_sum',temp).sum()/ref.sum()
     file=RESULTS/'wikitext-cost-curve.tsv'; curve=[]
     with file.open('w') as f:
@@ -63,12 +65,14 @@ def main():
             else:print(f'{target:.0%}: not measured; cost not established.')
     fig,ax=plt.subplots(figsize=(8.6,4.7),layout='constrained'); teal='#00645f'; gray='#59646b'
     ax.fill_between(x,lo,hi,color=teal,alpha=.14,linewidth=0)
+    ax.axhline(temp_gain,color=gray,linestyle=(0,(4,3)),linewidth=1.3)
+    ax.annotate(f'Chat with only its temperature raised to {temp:g}: {temp_gain:.0%}\n(temperature chosen by plain-text loss; no training, no Base)',(.15,temp_gain),xytext=(0,6),textcoords='offset points',color=gray,fontsize=9.5,va='bottom')
     ax.axhline(0,color='#728087',linewidth=.8); ax.plot(x,y,'o-',ms=4.8,lw=2.2,color=teal)
     ax.annotate(f'{y[-1]:.0%}',(x[-1],y[-1]),xytext=(8,4),textcoords='offset points',color=teal,fontsize=12,fontweight='bold')
     ax.yaxis.set_major_formatter(PercentFormatter(1,decimals=0));ax.set_ylim(min(-.025,lo.min()-.02), min(1.03,max(.5,hi.max()+.06)))
     ax.set_xlim(-.2,x[-1]*1.10);ax.set_xticks(np.arange(0,x[-1]+.1,2));ax.set_xlabel('FineWeb training targets (millions)');ax.set_ylabel('WikiText gap closed vs. unchanged Chat')
     ax.grid(axis='y',color='#d4dce0',linewidth=.7);ax.set_axisbelow(True);ax.spines[['right','top']].set_visible(False)
-    top=ax.twiny();top.set_xlim(ax.get_xlim()); ht=np.arange(0,h[-1]+.001,.25);top.set_xticks(np.interp(ht,h,x),[f'{v:g}' for v in ht]);top.set_xlabel('Measured training hours on one RTX 3090');top.spines[['right','left','bottom']].set_visible(False);top.tick_params(axis='x',colors=gray)
+    top=ax.twiny();top.set_xlim(ax.get_xlim()); ht=np.arange(0,h[-1]+.001,.25);top.set_xticks(np.interp(ht,h,x),[f'{v:g}' for v in ht]);top.set_xlabel('Measured training hours on one RTX 3090 (excludes setup and scoring)');top.spines[['right','left','bottom']].set_visible(False);top.tick_params(axis='x',colors=gray)
     fig.suptitle('How much training moves Qwen3-4B back toward Base?',ha='left',x=.035,fontsize=17,fontweight='bold');fig.savefig(RESULTS/'wikitext-cost-curve.png',dpi=175);plt.close(fig)
     print(file,RESULTS/'wikitext-cost-curve.png')
 

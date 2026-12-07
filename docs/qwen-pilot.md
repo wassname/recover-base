@@ -68,6 +68,22 @@ The fixed transfer test uses one 256-target body-text window per article from [W
 
 For cost-to-level estimates, bracket the first measured crossing of 10%, 25%, 50%, 75% or 90% KL gap closed. Before extrapolating, fit a local log trend and a saturating curve using only checkpoints through 4.2M targets and check them against the last three. Report an unreached level only as a projection if both forecasts are within 3 percentage points on each withheld checkpoint, both put the target within 20M, and their token estimates agree within 25%. One training trajectory is not a model-size scaling law.
 
+### Result (job 2417 replay, job 2418 scoring)
+
+| Model on WikiText test | KL gap closed | KL from Base ↓ | NLL ↓ | Training targets | Training h (RTX 3090) |
+|:--|--:|--:|--:|--:|--:|
+| *Base* | *100%* | *0* | *2.473* | | |
+| Adapted, replay endpoint | **46.9%** (45.3–48.4) | 0.325 | 2.724 | 10.0M | 1.73 |
+| Adapted, original run (job 2329) | 46.8% | 0.325 | 2.724 | 10.0M | |
+| Chat, temperature 1.35, no training | 36.7% | 0.388 | 2.784 | 0 | 0 |
+| *Chat, unchanged* | *0%* | *0.612* | *3.032* | 0 | 0 |
+
+The replay reproduced the original endpoint within 0.05 points. KL fell on 60/60 articles. Measured first crossings: 10% between 2.1M and 3.1M targets (~0.40 h); 25% between 4.2M and 6.3M (~0.76 h). Little moved in the first 0.5M targets (0.4%), then gains were roughly linear to ~6M and slowed after.
+
+Temperature on validation: both the Base-free plain-text loss and the Base KL were lowest at 1.35 on the grid 0.6–3.0, so the control needs no Base model. The adapter passes the control only after ~6.5M targets, and at 10M it is 10 points better. So most of what this LoRA buys on WikiText is the calibration a single scalar provides; whether the remaining 10 points grow with more training is untested.
+
+Forecast check, fixed before scoring: forecasts fit through 4.2M missed the withheld checkpoints by up to 4.0 points (log trend) and 13.4 points (saturating curve), above the 3-point limit. **Costs to reach 50%, 75% or 90% are not established.** The next measurement would be training past 10M, not a fit.
+
 ```sh
 uv run --locked python scripts/prepare_wikitext.py
 uv run --locked python scripts/run_pilot.py --curve  # GPU; fresh replay directory

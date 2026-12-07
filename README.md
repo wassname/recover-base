@@ -1,6 +1,11 @@
 # Recovering a base model from a chat model
 <!-- Drafted by Claude (Opus) for wassname, 2026-12-06, revising the earlier Pi/OpenAI draft. -->
 
+![WikiText gap to Qwen3-4B-Base closed versus FineWeb training](docs/results/wikitext-cost-curve.png)
+
+<!-- Caption drafted by Pi/OpenAI. -->
+One LoRA fit on Qwen3-4B Chat, scored on 60 held-out WikiText articles (15,360 next-token predictions) against the real Qwen3-4B-Base. "Gap closed" is `1 − KL(Base‖adapted) / KL(Base‖Chat)`, full vocabulary. Shading: 95% paired bootstrap over articles (not over training seeds). Hours are measured training time on one RTX 3090; multiply by your hourly rate for a same-hardware training cost. The dashed line is a control with no training: Chat with its sampling temperature raised to 1.35, the value with the lowest plain-text loss on separate validation articles. **About four-fifths of the 10M-target gain on WikiText (37 of 47 points) comes from that one temperature change.** The curve is still rising at 10M targets; a forecast check on withheld checkpoints failed, so we do not estimate the cost of reaching 50% or more. [Data](docs/results/wikitext-cost-curve.tsv) · [method](docs/qwen-pilot.md#wikitext-recovery-versus-training-cost)
+
 A base model is a language model that is trained only to continue text. A chat model is a base model after more training to answer as an assistant (post-training). Some developers release only the chat model. This project asks whether a short run of ordinary text training can bring a chat model back near its base model. It also asks whether the result can stand in for a missing base model in two later experiments.
 
 The question comes from Jack Morris. In August 2025 he reported that he had turned OpenAI's chat model `gpt-oss-20b` back into a model that behaves like a base model, by training a small adapter on web pages. His [thread](https://threadreaderapp.com/thread/1955436067353502083.html) describes the run, and a [follow-up](https://x.com/jxmnop/status/1956377033497362539) states its limit:
