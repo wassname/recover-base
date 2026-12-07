@@ -1,0 +1,51 @@
+"""Run a repository script on a Modal GPU with outputs and the Hugging Face cache on a Volume.
+
+    modal volume put recover-base <local> <remote>   # inputs, see docs/qwen-pilot.md
+    modal run --detach modal/app.py --cmd "python -u scripts/run_pilot.py --extend"
+"""
+import os
+import subprocess
+import threading
+from pathlib import Path
+
+import modal
+
+image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .pip_install("torch==2.8.0", index_url="https://download.pytorch.org/whl/cu128")
+    .pip_install("transformers==4.56.2", "peft==0.17.1", "numpy==2.5.5", "pyarrow==25.0.1",
+                 "tokenizers==0.22.2", "safetensors==0.8.0", "huggingface-hub==0.36.2")
+    .add_local_dir(Path(__file__).parent.parent/"scripts", "/work/scripts", copy=False)
+)
+app = modal.App("recover-base", image=image)
+cache = modal.Volume.from_name("recover-base", create_if_missing=True)
+MODELS = {"Qwen/Qwen3-4B": "1cfa9a7208912126459214e8b04321603b3df60c",
+          "Qwen/Qwen3-4B-Base": "906bfd4b4dc7f14ee4320094d8b41684abff8539"}
+
+
+@app.function(gpu=["H100", "A100-80GB"], volumes={"/cache": cache}, timeout=10*60*60)
+def run(cmd: str) -> int:
+    os.environ.update(HF_HOME="/cache/hf", TOKENIZERS_PARALLELISM="false")
+    from huggingface_hub import snapshot_download
+    for repo, rev in MODELS.items():
+        snapshot_download(repo, revision=rev)
+    Path("/cache/outputs").mkdir(exist_ok=True)
+    if not Path("/work/outputs").exists():
+        os.symlink("/cache/outputs", "/work/outputs")
+    subprocess.run("nvidia-smi --query-gpu=name --format=csv,noheader", shell=True, check=True)
+    done = threading.Event()
+    def commit_every_10_min():
+        while not done.wait(600):
+            cache.commit()
+    threading.Thread(target=commit_every_10_min, daemon=True).start()
+    try:
+        return subprocess.run(cmd, shell=True, cwd="/work", env={**os.environ, "HF_HUB_OFFLINE": "1"}).returncode
+    finally:
+        done.set(); cache.commit()
+
+
+@app.local_entrypoint()
+def main(cmd: str):
+    code = run.remote(cmd)
+    print("exit code", code)
+    assert code == 0

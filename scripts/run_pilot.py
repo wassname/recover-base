@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from pathlib import Path
 import json
 import math
+import shutil
 import time
 
 import numpy as np
@@ -17,14 +18,20 @@ from prepare_pilot import BASE, CHAT, DATA, TARGETS
 
 CURVE_DIR = Path('outputs/qwen3-4b-wikitext-curve')
 CURVE_STEPS = (16, 32, 64, 128, 256, 384, 512, 768, 1000, 1224)
+EXTEND_STEPS = (1530, 1836, 2448, 3060, 3672, 4284)  # ~12.5, 15, 20, 25, 30, 35M targets; the final step is added
 
 
-def main(smoke, curve=False):
+def main(smoke, curve=False, extend=False):
     torch.manual_seed(717)
     out = Path('outputs/cpu-check' if smoke else 'outputs/qwen3-4b-10m')
     if curve:
         assert not smoke
         out = CURVE_DIR / 'replay'
+    if extend:  # continue the replay's 10M state, same constant lr, on the 40M data order
+        assert not smoke and not curve
+        out = CURVE_DIR / 'extend'
+        if not (out/'progress.pt').exists():
+            out.mkdir(parents=True); shutil.copy(CURVE_DIR/'replay'/'progress.pt', out/'progress.pt')
     out.mkdir(parents=True, exist_ok=not curve)
     def log(s):
         with (out/'run.md').open('a') as f: print(s, file=f)
@@ -42,9 +49,10 @@ def main(smoke, curve=False):
     else:
         device, blocks, lr = 'cuda', [11,23,35], 2e-6
         post = load('Qwen/Qwen3-4B', CHAT).to(device)
-        x, mask = (np.load(DATA/p, mmap_mode='r') for p in ('train.npy','targets.npy'))
+        files = ('train-40m.npy','targets-40m.npy') if extend else ('train.npy','targets.npy')
+        x, mask = (np.load(DATA/p, mmap_mode='r') for p in files)
         held = json.loads((DATA/'held.json').read_text())
-        assert mask.sum() == TARGETS and not mask[:,0].any()
+        assert mask.sum() == (40_000_000 if extend else TARGETS) and not mask[:,0].any()
         assert [sum(len(d['ids'])-1 for d in held[k]) for k in ('web','code')] == [50000,50000]
     lora = LoraConfig(r=16, lora_alpha=32, lora_dropout=0, bias='none',
                       target_modules=['gate_proj','up_proj','down_proj'], layers_to_transform=blocks,
@@ -80,7 +88,7 @@ def main(smoke, curve=False):
         assert all(p.grad is not None for p in params.values())
         norm = torch.nn.utils.clip_grad_norm_(params.values(), 1.0, error_if_nonfinite=True)
         opt.step(); counted += n; measured += n; step = math.ceil(stop/4)
-        if curve and step in CURVE_STEPS:
+        if (curve and step in CURVE_STEPS) or (extend and (step in EXTEND_STEPS or stop == len(x))):
             torch.cuda.synchronize()
             elapsed = time.monotonic() - start
             model.save_pretrained(out/f'step-{step}', save_embedding_layers=False)
@@ -93,6 +101,9 @@ def main(smoke, curve=False):
             if not smoke:
                 torch.save({'params':{k:p.detach().cpu() for k,p in params.items()}, 'optimizer':opt.state_dict(),
                             'row':stop,'targets':counted}, out/'progress.tmp'); (out/'progress.tmp').replace(ckpt)
+    if extend:
+        assert counted == TARGETS + int(mask[4894:].sum()) and first >= 4894
+        return
     assert counted == int(mask.sum())
     if curve:
         assert step == CURVE_STEPS[-1] and counted == TARGETS
@@ -148,4 +159,5 @@ def load(repo, revision):
 if __name__=='__main__':
     cli = argparse.ArgumentParser(); cli.add_argument('--smoke',action='store_true')
     cli.add_argument('--curve', action='store_true', help='Replay the 10M fit and retain timed adapters for WikiText scoring')
-    args = cli.parse_args(); main(args.smoke, args.curve)
+    cli.add_argument('--extend', action='store_true', help='Continue the replay from 10M to 40M targets with timed adapters')
+    args = cli.parse_args(); main(args.smoke, args.curve, args.extend)

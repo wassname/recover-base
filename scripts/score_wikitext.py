@@ -17,18 +17,30 @@ ORIGINAL = Path('outputs/qwen3-4b-10m/adapter')
 TEMPERATURES = (.60, .75, .85, 1., 1.10, 1.20, 1.35, 1.50, 1.75, 2., 2.5, 3.)
 
 
+def checkpoints():
+    """(step, targets, seconds) for the replay to 10M and, if present, its continuation."""
+    out = []
+    for part in ['replay', 'extend']:
+        f = CURVE_DIR/part/'timing.tsv'
+        if f.exists():
+            out += [(int(s),int(n),float(sec)) for s,n,sec in csv.reader(f.open(), delimiter='\t')]
+    assert tuple(s for s,_,_ in out[:len(CURVE_STEPS)]) == CURVE_STEPS and out[len(CURVE_STEPS)-1][1] == 10_000_000
+    return out
+
+
+def adapter_dir(step):
+    return CURVE_DIR/('replay' if step <= CURVE_STEPS[-1] else 'extend')/f'step-{step}'
+
+
 @torch.inference_mode()
 def main():
     start = time.monotonic()
-    docs = json.loads(WIKI_FILE.read_text()); replay = CURVE_DIR / 'replay'
-    with (replay/'timing.tsv').open() as f:
-        timing = [(int(s),int(n),float(sec)) for s,n,sec in csv.reader(f, delimiter='\t')]
-    assert tuple(s for s,_,_ in timing) == CURVE_STEPS and timing[-1][1] == 10_000_000
+    docs = json.loads(WIKI_FILE.read_text()); timing = checkpoints()
     base = load('Qwen/Qwen3-4B-Base',BASE).cuda().eval()
     chat = load('Qwen/Qwen3-4B',CHAT).cuda()
     model = PeftModel.from_pretrained(chat, str(ORIGINAL), adapter_name='original').eval()
     for step,_,_ in timing:
-        model.load_adapter(str(replay/f'step-{step}'), adapter_name=f's{step}', is_trainable=False)
+        model.load_adapter(str(adapter_dir(step)), adapter_name=f's{step}', is_trainable=False)
     model.eval()
     # Only hidden states are cached; all KL calculations use the full base head and vocabulary.
     refs = {}; ids = {}

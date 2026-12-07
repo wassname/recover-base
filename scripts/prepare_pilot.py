@@ -15,7 +15,8 @@ TARGETS = 10_000_000
 WIDTH = 2048
 
 
-def main():
+def main(targets=TARGETS):
+    suffix = '' if targets == TARGETS else f'-{targets//1_000_000}m'
     tokenizer = AutoTokenizer.from_pretrained('Qwen/Qwen3-4B', revision=CHAT, local_files_only=True)
     base = AutoTokenizer.from_pretrained('Qwen/Qwen3-4B-Base', revision=BASE, local_files_only=True)
     assert tokenizer.get_vocab() == base.get_vocab()
@@ -57,7 +58,7 @@ def main():
             if bucket < 3:
                 add_eval('validation' if bucket == 0 else 'web', row['id'], ids)
                 continue
-            if total == TARGETS: continue
+            if total == targets: continue
             ids = ids[:WIDTH]
             train_docs.append((row['id'], h))
             doc_counts['train'] += 1
@@ -65,21 +66,25 @@ def main():
             stream.extend(ids)
             boundaries.extend([True] + [False]*(len(ids)-1))
             assert boundaries[start]
-            while len(stream) >= WIDTH and total < TARGETS:
+            while len(stream) >= WIDTH and total < targets:
                 seq = np.array(stream[:WIDTH], dtype=np.int32)
                 valid = ~np.array(boundaries[:WIDTH], dtype=np.bool_)
                 valid[0] = False
                 positions = valid.nonzero()[0]
-                valid[positions[TARGETS-total:]] = False
+                valid[positions[targets-total:]] = False
                 chunks.append(seq); masks.append(valid)
                 total += int(valid.sum())
                 del stream[:WIDTH], boundaries[:WIDTH]
-        if total == TARGETS and not any(quotas.values()): break
-    assert total == TARGETS and not any(quotas.values()), (total, quotas)
-    np.save(DATA / 'train.npy', np.stack(chunks)); np.save(DATA / 'targets.npy', np.stack(masks))
-    (DATA / 'held.json').write_text(json.dumps(splits))
-    (DATA / 'train-docs.json').write_text(json.dumps(train_docs))
-    for p in ['train.npy','targets.npy','held.json','train-docs.json']:
+        if total == targets and not any(quotas.values()): break
+    assert total == targets and not any(quotas.values()), (total, quotas)
+    names = [f'train{suffix}.npy', f'targets{suffix}.npy', f'train-docs{suffix}.json']
+    np.save(DATA / names[0], np.stack(chunks)); np.save(DATA / names[1], np.stack(masks))
+    (DATA / names[2]).write_text(json.dumps(train_docs))
+    if suffix:  # longer run: held-out splits must equal the 10M run's
+        assert json.loads((DATA/'held.json').read_text()) == splits
+    else:
+        (DATA / 'held.json').write_text(json.dumps(splits)); names.append('held.json')
+    for p in names:
         print(p, hashlib.file_digest((DATA/p).open('rb'), 'sha256').hexdigest())
     print('documents', doc_counts, 'blocks', len(chunks), 'valid train targets', total)
     for split, docs in splits.items():
@@ -87,4 +92,6 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    import argparse
+    cli = argparse.ArgumentParser(); cli.add_argument('--targets', type=int, default=TARGETS)
+    main(cli.parse_args().targets)
