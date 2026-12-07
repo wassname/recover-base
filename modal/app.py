@@ -23,8 +23,7 @@ MODELS = {"Qwen/Qwen3-4B": "1cfa9a7208912126459214e8b04321603b3df60c",
           "Qwen/Qwen3-4B-Base": "906bfd4b4dc7f14ee4320094d8b41684abff8539"}
 
 
-@app.function(gpu=["H100", "A100-80GB"], volumes={"/cache": cache}, timeout=10*60*60)
-def run(cmd: str) -> int:
+def _run(cmd: str) -> int:
     os.environ.update(HF_HOME="/cache/hf", TOKENIZERS_PARALLELISM="false")
     from huggingface_hub import snapshot_download
     for repo, rev in MODELS.items():
@@ -44,8 +43,18 @@ def run(cmd: str) -> int:
         done.set(); cache.commit()
 
 
+@app.function(gpu=["H100", "A100-80GB"], volumes={"/cache": cache}, timeout=10*60*60)
+def run(cmd: str) -> int:
+    return _run(cmd)
+
+
+@app.function(gpu="H100", volumes={"/cache": cache}, timeout=10*60*60, memory=81920)
+def run_bigmem(cmd: str) -> int:  # ~80 GB RAM, e.g. K-FAC eigenvectors held on CPU
+    return _run(cmd)
+
+
 @app.local_entrypoint()
-def main(cmd: str):
-    code = run.remote(cmd)
+def main(cmd: str, bigmem: bool = False):
+    code = (run_bigmem if bigmem else run).remote(cmd)
     print("exit code", code)
     assert code == 0
