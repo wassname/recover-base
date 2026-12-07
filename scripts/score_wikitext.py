@@ -12,6 +12,7 @@ from torch.nn import functional as F
 from prepare_pilot import BASE, CHAT
 from prepare_wikitext import WIKI_FILE
 from run_pilot import CURVE_DIR, CURVE_STEPS, load
+from demo import demo
 
 ORIGINAL = Path('outputs/qwen3-4b-10m/adapter')
 TEMPERATURES = (.60, .75, .85, 1., 1.10, 1.20, 1.35, 1.50, 1.75, 2., 2.5, 3.)
@@ -76,6 +77,7 @@ def main():
     with (CURVE_DIR/'scores.tsv').open('w') as f:
         w=csv.writer(f, delimiter='\t', lineterminator='\n'); w.writerow(['split','title','targets','model','temperature','kl_sum','nll_sum']); w.writerows(rows)
     print('Total scoring seconds, including model loading:', round(time.monotonic()-start,2),flush=True)
+    last = timing[-1]; model.set_adapter(f's{last[0]}'); demo(model, f'Recovered (step {last[0]}, {last[1]/1e6:.1f}M targets)')
 
 
 if __name__ == '__main__':

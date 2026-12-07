@@ -11,6 +11,7 @@ from prepare_pilot import BASE, CHAT
 from prepare_wikitext import WIKI_FILE
 from run_pilot import VARIANT_DIR, VARIANT_STEPS, load
 from score_internals import unit_rms
+from demo import demo
 
 
 @torch.inference_mode()
@@ -53,6 +54,7 @@ def main(name):
     with (out/'scores.tsv').open('w') as f:
         w = csv.writer(f, delimiter='\t', lineterminator='\n'); w.writerow(['run','step','kind','quantity','value']); w.writerows(rows)
     print(out/'scores.tsv')
+    model.set_adapter(f's{VARIANT_STEPS[-1]}'); demo(model, f'Recovered ({name}, 10M targets)')
 
 
 if __name__ == '__main__':

@@ -16,6 +16,7 @@ from prepare_pilot import BASE, CHAT
 from prepare_wikitext import WIKI_FILE
 from run_pilot import CURVE_DIR, load
 from score_wikitext import ORIGINAL, TEMPERATURES, adapter_dir, checkpoints
+from demo import demo
 
 LAYERS, PROJS, SCALE = (11, 23, 35), ('gate_proj', 'up_proj', 'down_proj'), 32/16
 
@@ -87,6 +88,7 @@ def main():
     with (CURVE_DIR/'internals.tsv').open('w') as f:
         w = csv.writer(f, delimiter='\t', lineterminator='\n'); w.writerow(['model','kind','where','quantity','value']); w.writerows(rows)
     print(CURVE_DIR/'internals.tsv')
+    last = list(adapters)[-1]; model.set_adapter(last); demo(model, f'Recovered ({last})')
 
 
 if __name__ == '__main__':

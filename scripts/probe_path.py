@@ -13,6 +13,7 @@ from torch.nn import functional as F
 from prepare_pilot import BASE, CHAT, DATA
 from prepare_wikitext import WIKI_FILE
 from run_pilot import load
+from demo import demo
 
 OUT = DATA.parent/'probe-path'
 T_GRID = (0, .02, .05, .1, .25, .5, .75, .9, .95, .98, 1)
@@ -65,6 +66,7 @@ def main():
                 kl += (r.exp()*(r-lp)).sum().item(); wl += -lp.gather(1, a[0,1:,None]).sum().item(); wn += a.shape[1]-1
             rows += [('path', str(t), 'fineweb_nll', nll/n), ('path', str(t), 'wikitext_kl', kl/wn), ('path', str(t), 'wikitext_nll', wl/wn)]
             print(f't={t}: FineWeb NLL {nll/n:.4f}  WikiText KL {kl/wn:.4f}  WikiText NLL {wl/wn:.4f}', flush=True)
+            if t == .5: demo(chat, 'Chat + 0.5 (Base - Chat), halfway on the straight line')
     with (OUT/'probe.tsv').open('w') as f:
         w = csv.writer(f, delimiter='\t', lineterminator='\n'); w.writerow(['who','where','quantity','value']); w.writerows(rows)
     print(OUT/'probe.tsv')

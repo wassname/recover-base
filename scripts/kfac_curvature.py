@@ -17,6 +17,7 @@ from prepare_pilot import BASE, CHAT, DATA
 from prepare_wikitext import WIKI_FILE
 from run_pilot import CURVE_DIR, load
 from score_wikitext import TEMPERATURES
+from demo import demo
 
 OUT = DATA.parent/'kfac'
 ROWS = 128                      # FineWeb training rows of 2048 tokens: ~262k positions
@@ -134,6 +135,7 @@ def main():
             mod = chat.model.layers[l].mlp.get_submodule(name)
             mod.weight.data.copy_((w0 - uG @ (wt*drop) @ uA.T).to(mod.weight.dtype))
         evaluate(f'{kind}_{q:g}')
+        if (kind, q) == ('low', .05): demo(chat, 'Chat, flattest 5% of MLP curvature components removed')
         for (l, name), w0 in original.items():
             chat.model.layers[l].mlp.get_submodule(name).weight.data.copy_(w0.cuda())
 

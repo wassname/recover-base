@@ -14,6 +14,7 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 from transformers import AutoModelForCausalLM, Qwen3Config, Qwen3ForCausalLM
 from prepare_pilot import BASE, CHAT, DATA, TARGETS
+from demo import demo
 
 
 CURVE_DIR = Path('outputs/qwen3-4b-wikitext-curve')
@@ -111,6 +112,8 @@ def main(smoke, curve=False, extend=False, variant=None, rank=16, lr=2e-6):
             if not smoke:
                 torch.save({'params':{k:p.detach().cpu() for k,p in params.items()}, 'optimizer':opt.state_dict(),
                             'row':stop,'targets':counted}, out/'progress.tmp'); (out/'progress.tmp').replace(ckpt)
+    if not smoke:
+        model.gradient_checkpointing_disable(); demo(model, f'Recovered ({out.name}, {counted/1e6:.1f}M targets)', log)
     if variant:
         assert step == VARIANT_STEPS[-1] and counted == TARGETS
         return
