@@ -63,14 +63,23 @@ def main():
             if max(errors)<=.03 and all(len(c) for c in crosses) and max(c[0] for c in crosses)/min(c[0] for c in crosses)<=1.25:
                 bounds=sorted(c[0] for c in crosses);print(f'{target:.0%}: projection only, {bounds[0]:.2f}–{bounds[-1]:.2f}M; assumes trend continues')
             else:print(f'{target:.0%}: not measured; cost not established.')
-    fig,ax=plt.subplots(figsize=(8.6,4.7),layout='constrained'); teal='#00645f'; gray='#59646b'
+    ppl=np.exp([float(sums(f's{s}' if s else 'chat','nll_sum').sum())/n for s,_,_ in timing])
+    ppl_base=np.exp(sums('base','nll_sum').sum()/n); ppl_temp=np.exp(sums('chat','nll_sum',temp).sum()/n)
+    fig,(ax,pax)=plt.subplots(2,1,figsize=(8.6,7.4),sharex=True,height_ratios=[1.6,1],layout='constrained'); teal='#00645f'; gray='#59646b'
     ax.fill_between(x,lo,hi,color=teal,alpha=.14,linewidth=0)
     ax.axhline(temp_gain,color=gray,linestyle=(0,(4,3)),linewidth=1.3)
     ax.annotate(f'Chat with only its temperature raised to {temp:g}: {temp_gain:.0%}\n(temperature chosen by plain-text loss; no training, no Base)',(.15,temp_gain),xytext=(0,6),textcoords='offset points',color=gray,fontsize=9.5,va='bottom')
     ax.axhline(0,color='#728087',linewidth=.8); ax.plot(x,y,'o-',ms=4.8,lw=2.2,color=teal)
     ax.annotate(f'{y[-1]:.0%}',(x[-1],y[-1]),xytext=(8,4),textcoords='offset points',color=teal,fontsize=12,fontweight='bold')
     ax.yaxis.set_major_formatter(PercentFormatter(1,decimals=0));ax.set_ylim(min(-.025,lo.min()-.02), min(1.03,max(.5,hi.max()+.06)))
-    ax.set_xlim(-.2,x[-1]*1.10);ax.set_xticks(np.arange(0,x[-1]+.1,2));ax.set_xlabel('FineWeb training targets (millions)');ax.set_ylabel('WikiText gap closed vs. unchanged Chat')
+    ax.set_xlim(-.2,x[-1]*1.10);ax.set_xticks(np.arange(0,x[-1]+.1,2));
+    pax.plot(x,ppl,'o-',ms=4.2,lw=2,color=teal); pax.annotate(f'{ppl[-1]:.1f}',(x[-1],ppl[-1]),xytext=(8,0),textcoords='offset points',color=teal,fontsize=11,fontweight='bold',va='center')
+    for v,lab,style in [(ppl_base,f'Base {ppl_base:.1f}','-'),(ppl_temp,f'Chat, temperature {temp:g}: {ppl_temp:.1f}',(0,(4,3)))]:
+        pax.axhline(v,color=gray,linestyle=style,linewidth=1.1); pax.annotate(lab,(.15,v),xytext=(0,4),textcoords='offset points',color=gray,fontsize=9.5,va='bottom')
+    pax.annotate(f'Chat {ppl[0]:.1f}',(x[0],ppl[0]),xytext=(0,7),textcoords='offset points',color=gray,fontsize=9.5,va='bottom')
+    pax.set_ylim(ppl_base-1.5,ppl[0]+1.5); pax.set_ylabel('WikiText perplexity ↓'); pax.set_xlabel('FineWeb training targets (millions)')
+    pax.grid(axis='y',color='#d4dce0',linewidth=.7);pax.set_axisbelow(True);pax.spines[['right','top']].set_visible(False)
+    ax.set_ylabel('WikiText KL gap to Base closed')
     ax.grid(axis='y',color='#d4dce0',linewidth=.7);ax.set_axisbelow(True);ax.spines[['right','top']].set_visible(False)
     top=ax.twiny();top.set_xlim(ax.get_xlim()); ht=np.arange(0,h[-1]+.001,.25);top.set_xticks(np.interp(ht,h,x),[f'{v:g}' for v in ht]);top.set_xlabel('Measured training hours on one RTX 3090 (excludes setup and scoring)');top.spines[['right','left','bottom']].set_visible(False);top.tick_params(axis='x',colors=gray)
     fig.suptitle('How much training moves Qwen3-4B back toward Base?',ha='left',x=.035,fontsize=17,fontweight='bold');fig.savefig(RESULTS/'wikitext-cost-curve.png',dpi=175);plt.close(fig)
