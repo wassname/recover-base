@@ -20,7 +20,8 @@ from score_wikitext import TEMPERATURES
 
 OUT = DATA.parent/'kfac'
 ROWS = 128                      # FineWeb training rows of 2048 tokens: ~262k positions
-GROUP = 12                      # blocks per covariance pass (GPU memory)
+GROUP = 6                       # blocks per covariance pass (GPU memory)
+CHUNK = 512                     # tokens per backward pass; each 2048-token row is split in four
 QUANTILES = (.01, .05, .10, .25, .50, .75, .90)
 EDITS = (('low', .01), ('low', .05), ('low', .10), ('low', .25), ('low', .50), ('random', .10), ('random', .50))
 LORA = CURVE_DIR/'extend'/'step-4894'
@@ -35,14 +36,16 @@ def covariances(model, layers, x):
             mod = mlp.get_submodule(name); key = (l, name)
             def fwd(m, inp, out, key=key):
                 a = inp[0].reshape(-1, inp[0].shape[-1]).float()
-                stats[key+('A',)] = stats.get(key+('A',), 0) + a.T @ a
+                if key+('A',) in stats: stats[key+('A',)].addmm_(a.T, a)
+                else: stats[key+('A',)] = a.T @ a
             def bwd(m, gin, gout, key=key):
                 g = gout[0].reshape(-1, gout[0].shape[-1]).float()
-                stats[key+('G',)] = stats.get(key+('G',), 0) + g.T @ g
+                if key+('G',) in stats: stats[key+('G',)].addmm_(g.T, g)
+                else: stats[key+('G',)] = g.T @ g
             handles += [mod.register_forward_hook(fwd), mod.register_full_backward_hook(bwd)]
     handles.append(model.model.embed_tokens.register_forward_hook(lambda m, i, o: o.requires_grad_(True)))
     gen = torch.Generator(device='cuda').manual_seed(717); n = 0
-    for ids in x[:ROWS]:
+    for ids in np.asarray(x[:ROWS]).reshape(-1, CHUNK):
         a = torch.tensor(ids.copy(), dtype=torch.long, device='cuda')[None]
         logits = model(input_ids=a, use_cache=False).logits[0].float()
         with torch.no_grad():

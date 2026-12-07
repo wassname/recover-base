@@ -24,7 +24,7 @@ MODELS = {"Qwen/Qwen3-4B": "1cfa9a7208912126459214e8b04321603b3df60c",
 
 
 def _run(cmd: str) -> int:
-    os.environ.update(HF_HOME="/cache/hf", TOKENIZERS_PARALLELISM="false")
+    os.environ.update(HF_HOME="/cache/hf", TOKENIZERS_PARALLELISM="false", PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")
     from huggingface_hub import snapshot_download
     for repo, rev in MODELS.items():
         snapshot_download(repo, revision=rev)
