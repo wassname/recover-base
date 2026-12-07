@@ -62,31 +62,40 @@ Input SHA-256: `6b552ea48424648dc86d00df276f93fdfc55e9ad342ce3e4affc23a3a370792b
 
 ## WikiText recovery versus training cost
 
-The checkpoint replay uses the same FineWeb inputs, model, seed and optimizer in a new output directory. Ten snapshots span 16 to 1,224 updates. The cost axis is cumulative training time on one RTX 3090, including periodic saves but excluding setup and scoring. To estimate training-only cost on the same setup, multiply the measured GPU-hours by the reader's hourly rate. A different GPU needs its own throughput measurement.
+The checkpoint replay uses the same FineWeb inputs, model, seed and optimizer in a new output directory. Ten snapshots span 16 to 1,224 updates (10M targets); seven more cover the continuation to 40M. The cost axis is cumulative training time on one RTX 3090, including periodic saves but excluding setup and scoring. To estimate training-only cost on the same setup, multiply the measured GPU-hours by the reader's hourly rate. A different GPU needs its own throughput measurement.
 
 The fixed transfer test uses one 256-target body-text window per article from [WikiText-103-raw-v1](https://huggingface.co/datasets/Salesforce/wikitext/tree/b08601e04326c79dfdd32d625aee71d232d685c3/wikitext-103-raw-v1). We chose the offset by hashing the article title. None of the 60 test or 60 validation windows contained a 16-token sequence matching an aligned 16-token block of the recovery inputs; this rules out any exact 32-token copy within one training row, not paraphrases or original pretraining exposure. `scripts/score_wikitext.py` measures KL and NLL on the same test windows at every checkpoint. An extra control changes only Chat's output temperature: select the temperature with lowest Base-to-Chat KL on separate WikiText validation articles and score it on test. This control gets access to Base for calibration; the LoRA fit does not.
 
 For cost-to-level estimates, bracket the first measured crossing of 10%, 25%, 50%, 75% or 90% KL gap closed. Before extrapolating, fit a local log trend and a saturating curve using only checkpoints through 4.2M targets and check them against the last three. Report an unreached level only as a projection if both forecasts are within 3 percentage points on each withheld checkpoint, both put the target within 20M, and their token estimates agree within 25%. One training trajectory is not a model-size scaling law.
 
-### Result (job 2417 replay, job 2418 scoring)
+### Result to 40M targets
 
-| Model on WikiText test | KL gap closed | KL from Base ↓ | NLL ↓ | Training targets | Training h (RTX 3090) |
-|:--|--:|--:|--:|--:|--:|
-| *Base* | *100%* | *0* | *2.473* | | |
-| Adapted, replay endpoint | **46.9%** (45.3–48.4) | 0.325 | 2.724 | 10.0M | 1.73 |
-| Adapted, original run (job 2329) | 46.8% | 0.325 | 2.724 | 10.0M | |
-| Chat, temperature 1.35, no training | 36.7% | 0.388 | 2.784 | 0 | 0 |
-| *Chat, unchanged* | *0%* | *0.612* | *3.032* | 0 | 0 |
+The replay (job 2417, RTX 3090) reproduced the original 10M endpoint within 0.05 points. A Modal H100 then continued it from the saved 10M optimizer state on the next 30M targets of the same FineWeb order, with the same constant learning rate (791 targets in the boundary block were skipped). All checkpoints were rescored together on the H100; its Chat KL (0.611) differs from the 3090's (0.612) by bf16 kernel rounding.
 
-The replay reproduced the original endpoint within 0.05 points. KL fell on 60/60 articles. Measured first crossings: 10% between 2.1M and 3.1M targets (~0.40 h); 25% between 4.2M and 6.3M (~0.76 h). Little moved in the first 0.5M targets (0.4%), then gains were roughly linear to ~6M and slowed after.
+| Model on WikiText test | KL gap closed | KL from Base ↓ | Perplexity ↓ | Hidden-state gap closed | Training targets | RTX 3090 h |
+|:--|--:|--:|--:|--:|--:|--:|
+| *Base* | *100%* | *0* | *11.85* | *100%* | | |
+| Adapted | **59.8%** | 0.245 | 13.81 | 22.3% | 40.0M | 6.9 (actual: 1.73 on the 3090 + 0.89 H100 h) |
+| Adapted | 55.6% | 0.271 | 14.30 | 22.2% | 20.0M | 3.5 |
+| Adapted | 46.8% | 0.325 | 15.24 | 15.8% | 10.0M | 1.73 measured |
+| Chat, temperature 1.35, no training | 36.6% | 0.387 | 16.18 | 0 | 0 | 0 |
+| *Chat, unchanged* | *0%* | *0.611* | *20.73* | *0%* | 0 | 0 |
 
-Temperature on validation: both the Base-free plain-text loss and the Base KL were lowest at 1.35 on the grid 0.6–3.0, so the control needs no Base model. The adapter passes the control only after ~6.5M targets, and at 10M it is 10 points better. So most of what this LoRA buys on WikiText is the calibration a single scalar provides; whether the remaining 10 points grow with more training is untested.
+Measured crossings of the KL gap: 25% at ~4.4M targets (~0.8 h on the 3090), 50% at ~12.2M (~2.1 h). 75% was not reached by 40M, where the last 5M added 0.6 points.
 
-Forecast check, fixed before scoring: forecasts fit through 4.2M missed the withheld checkpoints by up to 4.0 points (log trend) and 13.4 points (saturating curve), above the 3-point limit. **Costs to reach 50%, 75% or 90% are not established.** The next measurement would be training past 10M, not a fit.
+**Calibration.** Chat's best temperature on validation articles is 1.35 by both plain-text loss (needs no Base) and Base KL. Base's best is 1.0 (test NLL 2.473 at 1.0, 2.479 at 1.1). So Chat is overconfident on plain text after post-training, and one scalar removes 37% of its KL gap. The adapter passes that control at ~6.5M targets.
+
+**Hidden states** (`scripts/score_internals.py`). For each layer, squared distance between each model's RMS-normalized hidden state and Base's over the same positions (1 to 256 of each window); gap closed = `1 − D(adapted)/D(Chat)`. Pooled over layers after block 11 it reached 22.9% at 30M and then fell slightly. By layer at 40M: right after block 11, −6.5% (moved *away* from Base, growing with training); after blocks 17, 23, 29: +22%, +26%, +23%; final (after the output norm): +28%. Temperature scaling cannot change hidden states. Squared distance after RMS normalization still weights a few large dimensions heavily; we did not test other activation measures.
+
+**Weights.** In the nine adapted matrices (gate, up and down projections of blocks 11, 23 and 35), Base − Chat has 10% of the norm of the Chat weights, and its best rank-16 approximation holds only 4.6% of its squared norm: the post-training change is high-rank there. The LoRA update is orthogonal to it: cosine +0.0004 pooled at 40M, |cosine| < 0.006 in every matrix. Its norm grows to 10% of the true difference, so the weights move slightly *farther* from Base (distance up 1.0%). Different weights can compute similar functions, so this does not show the update is useless; it shows the adapter is not reversing post-training in weight space.
+
+**Forecasts.** The check fixed before scoring (fit through 4.2M, predict 6.3–10M) failed: errors up to 4 and 13 points. A logistic fit to all checkpoints up to 10M then predicted a 48% ceiling; the 40M continuation measured 60%, with errors growing from 3 to 12 points. One trajectory at one learning rate is not a scaling law.
 
 ```sh
 uv run --locked python scripts/prepare_wikitext.py
 uv run --locked python scripts/run_pilot.py --curve  # GPU; fresh replay directory
+uv run --locked python scripts/prepare_pilot.py --targets 40000000
+modal run --detach modal/app.py --cmd "python -u scripts/run_pilot.py --extend && python -u scripts/score_wikitext.py && python -u scripts/score_internals.py"  # upload inputs first, see modal/app.py
 uv run --locked python scripts/score_wikitext.py     # GPU; reads saved adapters
 uv run --locked --extra plot python scripts/plot_wikitext.py
 ```
