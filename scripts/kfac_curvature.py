@@ -35,14 +35,17 @@ def covariances(model, layers, x):
         for name in ('gate_proj', 'up_proj', 'down_proj'):
             mod = mlp.get_submodule(name); key = (l, name)
             def fwd(m, inp, out, key=key):
-                a = inp[0].reshape(-1, inp[0].shape[-1]).float()
-                if key+('A',) in stats: stats[key+('A',)].addmm_(a.T, a)
-                else: stats[key+('A',)] = a.T @ a
-            def bwd(m, gin, gout, key=key):
-                g = gout[0].reshape(-1, gout[0].shape[-1]).float()
-                if key+('G',) in stats: stats[key+('G',)].addmm_(g.T, g)
-                else: stats[key+('G',)] = g.T @ g
-            handles += [mod.register_forward_hook(fwd), mod.register_full_backward_hook(bwd)]
+                with torch.no_grad():
+                    a = inp[0].detach().reshape(-1, inp[0].shape[-1]).float()
+                    if key+('A',) in stats: stats[key+('A',)].addmm_(a.T, a)
+                    else: stats[key+('A',)] = a.T @ a
+                def grad_hook(g, key=key):
+                    with torch.no_grad():
+                        g = g.reshape(-1, g.shape[-1]).float()
+                        if key+('G',) in stats: stats[key+('G',)].addmm_(g.T, g)
+                        else: stats[key+('G',)] = g.T @ g
+                if out.requires_grad: out.register_hook(grad_hook)
+            handles.append(mod.register_forward_hook(fwd))
     handles.append(model.model.embed_tokens.register_forward_hook(lambda m, i, o: o.requires_grad_(True)))
     gen = torch.Generator(device='cuda').manual_seed(717); n = 0
     for ids in np.asarray(x[:ROWS]).reshape(-1, CHUNK):
@@ -51,6 +54,7 @@ def covariances(model, layers, x):
         with torch.no_grad():
             y = torch.multinomial(logits.softmax(-1), 1, generator=gen)[:,0]
         F.cross_entropy(logits, y, reduction='sum').backward(); n += a.shape[1]
+        if n <= 3*CHUNK: print('chunk', n//CHUNK, 'GPU GiB allocated', round(torch.cuda.memory_allocated()/2**30, 2), flush=True)
     for h in handles: h.remove()
     return {k: v/n for k, v in stats.items()}
 
