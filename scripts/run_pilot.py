@@ -21,7 +21,12 @@ CURVE_STEPS = (16, 32, 64, 128, 256, 384, 512, 768, 1000, 1224)
 EXTEND_STEPS = (1530, 1836, 2448, 3060, 3672, 4284)  # ~12.5, 15, 20, 25, 30, 35M targets; the final step is added
 
 
-def main(smoke, curve=False, extend=False):
+ALL_LINEAR = ['q_proj','k_proj','v_proj','o_proj','gate_proj','up_proj','down_proj']
+VARIANT_DIR = Path('outputs/variants')
+VARIANT_STEPS = (306, 612, 918, 1224)  # ~2.5, 5, 7.5, 10M targets
+
+
+def main(smoke, curve=False, extend=False, variant=None, rank=16, lr=2e-6):
     torch.manual_seed(717)
     out = Path('outputs/cpu-check' if smoke else 'outputs/qwen3-4b-10m')
     if curve:
@@ -32,6 +37,9 @@ def main(smoke, curve=False, extend=False):
         out = CURVE_DIR / 'extend'
         if not (out/'progress.pt').exists():
             out.mkdir(parents=True); shutil.copy(CURVE_DIR/'replay'/'progress.pt', out/'progress.pt')
+    if variant:  # larger adapter on every linear layer of every block; fresh 10M fit
+        assert not (smoke or curve or extend)
+        out = VARIANT_DIR / variant
     out.mkdir(parents=True, exist_ok=not curve)
     def log(s):
         with (out/'run.md').open('a') as f: print(s, file=f)
@@ -47,21 +55,23 @@ def main(smoke, curve=False, extend=False):
         held = {k:[{'id':str(i), 'ids':row.tolist()} for i,row in enumerate(x[:2])] for k in ('validation','web','code')}
         device, blocks, lr = 'cpu', [0,1,2], .002
     else:
-        device, blocks, lr = 'cuda', [11,23,35], 2e-6
+        device, blocks = 'cuda', (list(range(36)) if variant else [11,23,35])
+        if not variant: assert rank == 16 and lr == 2e-6
         post = load('Qwen/Qwen3-4B', CHAT).to(device)
         files = ('train-40m.npy','targets-40m.npy') if extend else ('train.npy','targets.npy')
         x, mask = (np.load(DATA/p, mmap_mode='r') for p in files)
         held = json.loads((DATA/'held.json').read_text())
         assert mask.sum() == (40_000_000 if extend else TARGETS) and not mask[:,0].any()
         assert [sum(len(d['ids'])-1 for d in held[k]) for k in ('web','code')] == [50000,50000]
-    lora = LoraConfig(r=16, lora_alpha=32, lora_dropout=0, bias='none',
-                      target_modules=['gate_proj','up_proj','down_proj'], layers_to_transform=blocks,
+    modules = ALL_LINEAR if variant else ['gate_proj','up_proj','down_proj']
+    lora = LoraConfig(r=rank, lora_alpha=2*rank, lora_dropout=0, bias='none',
+                      target_modules=modules, layers_to_transform=blocks,
                       layers_pattern='layers', task_type='CAUSAL_LM')
     model = get_peft_model(post, lora)
     trunk = model.get_base_model().model
     head = model.get_base_model().lm_head
     params = {n:p for n,p in model.named_parameters() if p.requires_grad}
-    assert len(params) == 18 and all('.lora_' in n for n in params)
+    assert len(params) == 2*len(blocks)*len(modules) and all('.lora_' in n for n in params)
     opt = torch.optim.AdamW(params.values(), lr=lr, weight_decay=0.)
     if not smoke: model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant':False})
     ckpt = out/'progress.pt'
@@ -71,7 +81,7 @@ def main(smoke, curve=False, extend=False):
         with torch.no_grad():
             for n,p in params.items(): p.copy_(state['params'][n])
         opt.load_state_dict(state['optimizer']); first, counted = state['row'], state['targets']
-    log(f'\n# Does FineWeb training move post-trained Qwen toward its base?\n\nCompare unchanged post vs adapter on identical web and code prefixes. SHOULD: lower web NLL and lower KL from base; transfer to code is open. Matching NLL alone does not imply matching distributions.\n\nDevice: {device}; rank 16, alpha 32, blocks {blocks}, AdamW lr {lr:g}, accumulate 4 blocks; start row {first}; trainable params {sum(p.numel() for p in params.values()):,}.')
+    log(f'\n# Does FineWeb training move post-trained Qwen toward its base?\n\nCompare unchanged post vs adapter on identical web and code prefixes. SHOULD: lower web NLL and lower KL from base; transfer to code is open. Matching NLL alone does not imply matching distributions.\n\nDevice: {device}; rank {rank}, alpha {2*rank}, modules {modules}, blocks {blocks}, AdamW lr {lr:g}, accumulate 4 blocks; start row {first}; trainable params {sum(p.numel() for p in params.values()):,}.')
     model.train(); measured = 0; start = time.monotonic(); steps = math.ceil(len(x)/4)
     def token_loss(h, y):
         return F.cross_entropy(head(h).float(), y, ignore_index=-100, reduction='sum')
@@ -88,7 +98,7 @@ def main(smoke, curve=False, extend=False):
         assert all(p.grad is not None for p in params.values())
         norm = torch.nn.utils.clip_grad_norm_(params.values(), 1.0, error_if_nonfinite=True)
         opt.step(); counted += n; measured += n; step = math.ceil(stop/4)
-        if (curve and step in CURVE_STEPS) or (extend and (step in EXTEND_STEPS or stop == len(x))):
+        if (curve and step in CURVE_STEPS) or (extend and (step in EXTEND_STEPS or stop == len(x))) or (variant and step in VARIANT_STEPS):
             torch.cuda.synchronize()
             elapsed = time.monotonic() - start
             model.save_pretrained(out/f'step-{step}', save_embedding_layers=False)
@@ -101,6 +111,9 @@ def main(smoke, curve=False, extend=False):
             if not smoke:
                 torch.save({'params':{k:p.detach().cpu() for k,p in params.items()}, 'optimizer':opt.state_dict(),
                             'row':stop,'targets':counted}, out/'progress.tmp'); (out/'progress.tmp').replace(ckpt)
+    if variant:
+        assert step == VARIANT_STEPS[-1] and counted == TARGETS
+        return
     if extend:
         assert counted == TARGETS + int(mask[4894:].sum()) and first >= 4894
         return
@@ -160,4 +173,6 @@ if __name__=='__main__':
     cli = argparse.ArgumentParser(); cli.add_argument('--smoke',action='store_true')
     cli.add_argument('--curve', action='store_true', help='Replay the 10M fit and retain timed adapters for WikiText scoring')
     cli.add_argument('--extend', action='store_true', help='Continue the replay from 10M to 40M targets with timed adapters')
-    args = cli.parse_args(); main(args.smoke, args.curve, args.extend)
+    cli.add_argument('--variant', help='Name of a larger all-linear adapter run under outputs/variants/')
+    cli.add_argument('--rank', type=int, default=16); cli.add_argument('--lr', type=float, default=2e-6)
+    args = cli.parse_args(); main(args.smoke, args.curve, args.extend, args.variant, args.rank, args.lr)
