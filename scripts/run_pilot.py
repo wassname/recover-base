@@ -27,7 +27,7 @@ VARIANT_DIR = Path('outputs/variants')
 VARIANT_STEPS = (306, 612, 918, 1224)  # ~2.5, 5, 7.5, 10M targets
 
 
-def main(smoke, curve=False, extend=False, variant=None, rank=16, lr=2e-6):
+def main(smoke, curve=False, extend=False, variant=None, rank=16, lr=2e-6, cosine=False):
     torch.manual_seed(717)
     out = Path('outputs/cpu-check' if smoke else 'outputs/qwen3-4b-10m')
     if curve:
@@ -84,6 +84,10 @@ def main(smoke, curve=False, extend=False, variant=None, rank=16, lr=2e-6):
         opt.load_state_dict(state['optimizer']); first, counted = state['row'], state['targets']
     log(f'\n# Does FineWeb training move post-trained Qwen toward its base?\n\nCompare unchanged post vs adapter on identical web and code prefixes. SHOULD: lower web NLL and lower KL from base; transfer to code is open. Matching NLL alone does not imply matching distributions.\n\nDevice: {device}; rank {rank}, alpha {2*rank}, modules {modules}, blocks {blocks}, AdamW lr {lr:g}, accumulate 4 blocks; start row {first}; trainable params {sum(p.numel() for p in params.values()):,}.')
     model.train(); measured = 0; start = time.monotonic(); steps = math.ceil(len(x)/4)
+    if cosine:  # Axolotl/Unsloth LoRA default: 10% linear warmup, then cosine to 0
+        assert variant and first == 0
+        warm = steps // 10
+        sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda i: (i+1)/warm if i < warm else .5*(1+math.cos(math.pi*(i-warm)/(steps-warm))))
     def token_loss(h, y):
         return F.cross_entropy(head(h).float(), y, ignore_index=-100, reduction='sum')
     for row in range(first, len(x), 4):
@@ -99,6 +103,7 @@ def main(smoke, curve=False, extend=False, variant=None, rank=16, lr=2e-6):
         assert all(p.grad is not None for p in params.values())
         norm = torch.nn.utils.clip_grad_norm_(params.values(), 1.0, error_if_nonfinite=True)
         opt.step(); counted += n; measured += n; step = math.ceil(stop/4)
+        if cosine: sched.step()
         if (curve and step in CURVE_STEPS) or (extend and (step in EXTEND_STEPS or stop == len(x))) or (variant and step in VARIANT_STEPS):
             torch.cuda.synchronize()
             elapsed = time.monotonic() - start
@@ -178,4 +183,5 @@ if __name__=='__main__':
     cli.add_argument('--extend', action='store_true', help='Continue the replay from 10M to 40M targets with timed adapters')
     cli.add_argument('--variant', help='Name of a larger all-linear adapter run under outputs/variants/')
     cli.add_argument('--rank', type=int, default=16); cli.add_argument('--lr', type=float, default=2e-6)
-    args = cli.parse_args(); main(args.smoke, args.curve, args.extend, args.variant, args.rank, args.lr)
+    cli.add_argument('--cosine', action='store_true', help='10%% warmup then cosine decay (variants only)')
+    args = cli.parse_args(); main(args.smoke, args.curve, args.extend, args.variant, args.rank, args.lr, args.cosine)
