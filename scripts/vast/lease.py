@@ -54,7 +54,7 @@ def offer_query():  # Blackwell RTX PRO 6000 (compute 12.0, 96 GB) or A100/H100 
 class Lease:
     def __init__(self, method, lam_scale=1.0, max_targets=None):
         self.lam_scale, self.max_targets = lam_scale, max_targets
-        method_dir = method + (f'-x{lam_scale:g}' if lam_scale != 1.0 else '') + (f'-{max_targets//10**6}M' if max_targets else '')
+        method_dir = method + (f'-x{lam_scale:g}' if lam_scale != 1.0 else '') + (f'-{max_targets//10**6}M' if max_targets else '') + '-shuf'  # run_curve.SHUFFLE
         self.method, self.run_name, self.label = method, f'run-{method_dir}', f'rb-olmo-{method_dir}'
         self.out = ROOT/'outputs/olmo/lease'/method_dir; self.out.mkdir(parents=True, exist_ok=True)
         self.state_path = ROOT/'.local'/f'lease-{method_dir}.json'; self.state_path.parent.mkdir(exist_ok=True)

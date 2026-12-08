@@ -58,7 +58,7 @@ CFG = dict(device='cuda', data=DATA, targets=TARGETS, ckpts=CKPT_TARGETS, mon_ev
 def main(method, smoke, lam_scale=1.0, max_targets=None):
     if smoke: setup_smoke()
     LAM_SCALE[0] = lam_scale
-    out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / (f'run-{method}' + (f'-x{lam_scale:g}' if lam_scale != 1.0 else '') + (f'-{max_targets//10**6}M' if max_targets else ''))
+    out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / (f'run-{method}' + (f'-x{lam_scale:g}' if lam_scale != 1.0 else '') + (f'-{max_targets//10**6}M' if max_targets else '') + ('-shuf' if SHUFFLE else ''))
     out.mkdir(parents=True, exist_ok=True); torch.manual_seed(717)
     def log(s):
         with (out/'run.md').open('a') as f: print(s, file=f)
@@ -78,6 +78,7 @@ def main(method, smoke, lam_scale=1.0, max_targets=None):
     score(out, log)
 
 
+SHUFFLE = True  # False reproduces the first runs, which trained web -> PDFs -> arXiv -> code in that order
 LAM_SCALE = [1.0]  # l2loss: multiplies the step-1 gradient-matched lam
 SCALE = [1.0]  # l2full: the shrink factor g applied to every adapted base layer's output
 
@@ -158,8 +159,11 @@ def train(out, log, method):
     counted, start, pending, checked = 0, time.monotonic(), list(CFG['ckpts']), False
     steps = math.ceil(len(x)/ROWS_PER_STEP)
     log('\n| targets (M) | KL gap closed↑ | Dolma NLL↓ | Fisher trace | merged norm ratio | adapter/W |\n|---:|---:|---:|---:|---:|---:|')
+    # Rows are stored in source order (web, then science PDFs, then arXiv and code); train in a fixed random order.
+    order = np.random.default_rng(717).permutation(len(x)); order.sort() if not SHUFFLE else None
+    log(f'Row order: {"shuffled (seed 717)" if SHUFFLE else "source order (web, PDFs, arXiv, code)"}.')
     for step, row in enumerate(range(0, len(x), ROWS_PER_STEP), 1):
-        rows = slice(row, min(row+ROWS_PER_STEP, len(x))); n = int(mask[rows].sum()); opt.zero_grad(set_to_none=True)
+        rows = order[row:min(row+ROWS_PER_STEP, len(x))]; n = int(mask[rows].sum()); opt.zero_grad(set_to_none=True)
         for ids, keep in zip(x[rows], mask[rows], strict=True):
             a = torch.tensor(ids.copy(), dtype=torch.long, device=dev); y = a.masked_fill(~torch.tensor(keep.copy(), device=dev), -100)[1:]
             h = trunk(input_ids=a[None], use_cache=False).last_hidden_state[0,:-1]
