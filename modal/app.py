@@ -13,14 +13,16 @@ import modal
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .pip_install("torch==2.8.0", index_url="https://download.pytorch.org/whl/cu128")
-    .pip_install("transformers==4.56.2", "peft==0.17.1", "numpy==2.5.5", "pyarrow==25.0.1",
+    .pip_install("transformers==4.57.1", "peft==0.17.1", "numpy==2.5.5", "pyarrow==25.0.1",
                  "tokenizers==0.22.2", "safetensors==0.8.0", "huggingface-hub==0.36.2")
     .add_local_dir(Path(__file__).parent.parent/"scripts", "/work/scripts", copy=False)
 )
 app = modal.App("recover-base", image=image)
 cache = modal.Volume.from_name("recover-base", create_if_missing=True)
 MODELS = {"Qwen/Qwen3-4B": "1cfa9a7208912126459214e8b04321603b3df60c",
-          "Qwen/Qwen3-4B-Base": "906bfd4b4dc7f14ee4320094d8b41684abff8539"}
+          "Qwen/Qwen3-4B-Base": "906bfd4b4dc7f14ee4320094d8b41684abff8539",
+          "allenai/Olmo-3-1025-7B": "a81bae42db3975be1671e27b9c9a56da1a9f980f",
+          "allenai/Olmo-3-7B-Instruct": "6e5971d9eba42665f5bd5a0fcf047f299ce1dccc"}
 
 
 def _run(cmd: str) -> int:

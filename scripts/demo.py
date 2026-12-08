@@ -8,7 +8,7 @@ from transformers import AutoTokenizer
 
 from prepare_pilot import BASE, CHAT
 
-CACHE = Path('outputs/demo-cache.json')
+QWEN = {'base': ('Qwen/Qwen3-4B-Base', BASE), 'chat': ('Qwen/Qwen3-4B', CHAT), 'cache': Path('outputs/demo-cache.json')}
 NEW_TOKENS = 48
 MORRIS_PROMPTS = (  # every prompt in Morris's gpt-oss-20b-base model card example table (docs/sources/morris/model-card.md)
     'Hello! How are you doing?',
@@ -37,24 +37,24 @@ def complete(model, tok, prompts=PROMPTS):
     return out
 
 
-def references(tok):
-    key = f'{NEW_TOKENS} greedy {BASE} {CHAT}'
-    cache = json.loads(CACHE.read_text()) if CACHE.exists() else {}
+def references(tok, pair):
+    key = f"{NEW_TOKENS} greedy {pair['base'][1]} {pair['chat'][1]}"
+    cache = json.loads(pair['cache'].read_text()) if pair['cache'].exists() else {}
     if cache.get('key') != key or cache.get('prompts') != list(PROMPTS):
         from run_pilot import load
         cache = {'key': key, 'prompts': list(PROMPTS)}
-        for name, repo, rev in [('base', 'Qwen/Qwen3-4B-Base', BASE), ('chat', 'Qwen/Qwen3-4B', CHAT)]:
-            m = load(repo, rev).cuda().eval(); m.generation_config.use_cache = True
+        for name in ('base', 'chat'):
+            m = load(*pair[name]).cuda().eval(); m.generation_config.use_cache = True
             cache[name] = complete(m, tok); del m; gc.collect(); torch.cuda.empty_cache()
-        CACHE.write_text(json.dumps(cache, indent=1))
+        pair['cache'].parent.mkdir(parents=True, exist_ok=True); pair['cache'].write_text(json.dumps(cache, indent=1))
     return cache['base'], cache['chat']
 
 
-def demo(model, label, log=print):
+def demo(model, label, log=print, pair=QWEN):
     """Log Base / Chat / `label` completions as Markdown. `model` is the recovered model, already on the GPU."""
-    tok = AutoTokenizer.from_pretrained('Qwen/Qwen3-4B', revision=CHAT, local_files_only=True)
+    tok = AutoTokenizer.from_pretrained(pair['chat'][0], revision=pair['chat'][1], local_files_only=True)
     was_training = model.training; model.eval()
-    base, chat = references(tok); rec = complete(model, tok)
+    base, chat = references(tok, pair); rec = complete(model, tok)
     if was_training: model.train()
     log(f'\n## Demo: greedy {NEW_TOKENS}-token completions, plain text (Base and Chat cached)\n')
     for p, b, c, r in zip(PROMPTS, base, chat, rec, strict=True):
