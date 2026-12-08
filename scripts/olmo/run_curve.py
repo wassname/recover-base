@@ -11,6 +11,9 @@ Methods (identical data order, seed, LR; only the penalty differs):
          factors, applied outside Adam (decoupled, as in AdamW): B -= c s M A^T, A -= c s B^T M, c = lr * wd.
          The NLL can oppose it, so only components the NLL pays for survive (see AGENTS.md).
          Limit: the decay acts only in the LoRA span, about 0.3-0.8% of ||W||^2 per matrix.
+  l2loss the user's design: (lam/2) sum ||W + s B A||_F^2 added to the loss, so its gradient goes through Adam with the NLL's
+         and the LoRA learns -W wherever the NLL lets it. Gradient (analytic, W frozen): dB = lam s M A^T, dA = lam s B^T M.
+         lam is fixed at step 1 so that ||grad penalty|| = ||grad NLL|| over the LoRA factors (neither dominates at the start).
   l2full the same decay rate applied to the whole merged weight: M <- (1 - c) M every step, exactly as AdamW decays
          a full weight. W is frozen bf16, so the shrink is kept as one fp32 scalar g on every adapted base layer's
          output (g W x) and on B. The NLL can push back only through the LoRA (rank 32).
@@ -92,6 +95,17 @@ def merged_decay(mods, c):
 
 
 @torch.no_grad()
+def penalty_grads(mods):
+    """Gradients of 0.5 sum ||W + s B A||^2 on each LoRA factor (W frozen), without forming W + s B A."""
+    out = []
+    for m in mods:
+        W, A, B, s = m.base_layer.weight, m.lora_A['default'].weight, m.lora_B['default'].weight, m.scaling['default']
+        MAt = (W @ A.to(W.dtype).T).float() + s * B @ (A @ A.T); BtM = (B.to(W.dtype).T @ W).float() + s * (B.T @ B) @ A
+        out.append((A, s * BtM, B, s * MAt))
+    return out
+
+
+@torch.no_grad()
 def merged_norm_ratio(mods, w0):
     """Median over matrices of ||g W + s B A||_F / ||W||_F, without forming the merged matrix."""
     r = []; g = SCALE[0]
@@ -132,6 +146,13 @@ def train(out, log, method):
             a = torch.tensor(ids.copy(), dtype=torch.long, device=dev); y = a.masked_fill(~torch.tensor(keep.copy(), device=dev), -100)[1:]
             h = trunk(input_ids=a[None], use_cache=False).last_hidden_state[0,:-1]
             (sum(checkpoint(token_loss, h[i:i+256], y[i:i+256], use_reentrant=False) for i in range(0, len(y), 256))/n).backward()
+        if method == 'l2loss':
+            pg = penalty_grads(mods)
+            nll_n = math.sqrt(sum(p.grad.float().square().sum().item() for p in params))
+            pen_n = math.sqrt(sum(g.square().sum().item() for _, gA, _, gB in pg for g in (gA, gB)))
+            if step == 1:
+                lam = nll_n / pen_n; log(f'\nPenalty strength fixed at step 1: lam = {lam:.4g} (||grad NLL|| {nll_n:.4g}, ||grad penalty / lam|| {pen_n:.4g}).\n')
+            for A, gA, B, gB in pg: A.grad.add_(lam * gA); B.grad.add_(lam * gB)
         norm = torch.nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True)
         opt.step(); sched.step(); counted += n
         if method == 'l2': merged_decay(mods, OLMO_LR * OLMO_WD * warm(step-1))
@@ -141,7 +162,7 @@ def train(out, log, method):
                 for m in mods: m.lora_B['default'].weight.mul_(k)
         if step % CFG['mon_every'] == 0 or step == steps:
             kl, tr = monitor(model, probe); gap = 1 - kl/kl0; nr = merged_norm_ratio(mods, w0)
-            log(f'| {counted/1e6:.2f} | {gap:.1%} | {tr:.4g} | {nr:.4f} |')
+            log(f'| {counted/1e6:.2f} | {gap:.1%} | {tr:.4g} | {nr:.4f} |' + (f' penalty/NLL gradient {lam*pen_n/nll_n:.3f}' if method == 'l2loss' else ''))
             with (out/'monitor.tsv').open('a') as f: print(step, counted, kl, tr, nr, sep='\t', file=f)
             if counted >= CFG['kill_at'] and not checked:
                 checked = True
@@ -256,5 +277,5 @@ def setup_smoke():
 
 
 if __name__ == '__main__':
-    cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'l2', 'l2full']); cli.add_argument('--smoke', action='store_true')
+    cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'l2', 'l2loss', 'l2full']); cli.add_argument('--smoke', action='store_true')
     a = cli.parse_args(); main(a.method, a.smoke)
