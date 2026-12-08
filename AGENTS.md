@@ -20,6 +20,36 @@ Hypothesis: post-training made the model sharper **with respect to the pre-train
 
 Constraints are satisfiable caps or hinges (zero when satisfied), not extra losses to balance.
 
+### Why the merged-weight penalty should produce smoothness (wassname)
+
+The penalty is not used alone. Training minimises the pre-training NLL **plus** a curvature-weighted L2 on `W + ΔW` (regularised maximum likelihood). At the optimum, each component of the merged weights survives only if it lowers the pre-training NLL by more than it costs in the penalty. A sharp component that post-training added for chat behaviour does not help predict pre-training text, so it is pure cost and decays away. A sharp component that the pre-training NLL needs stays, perhaps slightly smaller. So the trade-off between the penalty and the objective is what selects smoothness, and "smooth" is with respect to the training objective. Limit: the penalty pulls toward 0, not toward Base, so components that Base has but the training text does not reward also shrink.
+
+Evidence that pre-training itself ends at a flat point of its loss (a theory and experiment paper, not about post-training):
+
+> Contrary to the conventional wisdom, this paper shows that 1) pre-training loss cannot fully explain downstream performance and 2) flatness of the model is well-correlated with downstream performance where pre-training loss is not. [...] These experiments demonstrate the existence of implicit bias of pre-training algorithms—among models with the same minimal pre-training loss, they implicitly prefer more transferable ones. **Toward understanding this implicit bias, we prove that SGD with standard mini-batch noise implicitly prefers flatter minima of pre-training loss in language models, and empirically observe a strong correlation between flatness (measured by the trace of Hessian) and downstream performance among models with the same pre-training loss.** We also prove in a synthetic language setting that among models with the minimal pre-training loss, the flattest model transfers to downstream tasks.
+
+Liu, Xie, Li and Ma, [*Same Pre-training Loss, Better Downstream: Implicit Bias Matters for Language Models*](https://proceedings.mlr.press/v202/liu23ao.html), ICML 2023, abstract.
+
+### Measuring sharpness
+
+The Fisher (what K-FAC estimates, with labels sampled from the model) equals the Hessian of the NLL only near an optimum, and Instruct is not near one on pre-training text. Cheaper or more direct measures on the same batch of pre-training text:
+
+| Measure | What it is | Cost |
+|---|---|---|
+| Fisher trace, K-FAC form | `sum over matrices of tr(A) tr(G)`; sensitivity of the model's own predictions | one backward pass per batch |
+| Hessian trace (Hutchinson) | mean of `v^T H v` over random vectors v; the real curvature of the NLL, valid away from an optimum | about 2x a backward pass per vector |
+| Relative random sharpness | mean NLL increase when each weight is multiplied by `(1 + sigma z)`, z random normal; scales with each weight, so a rescaling that leaves the function unchanged does not change it | forward passes only |
+
+SAM (sharpness-aware minimisation, Foret et al. 2021) is an optimiser that minimises the worst loss within a small radius around the weights, at twice the compute. Singh et al. 2025 report it often hurts language models.
+
+### Smoothing: shrink the steep components, the opposite of Merullo's edit
+
+Curvature here means how sharply the pre-training NLL changes as a weight direction changes (K-FAC: input covariance x output-gradient covariance), measured on pre-training-like text. Merullo et al. remove memorised text by deleting the **flat** (low-curvature) weight directions, because narrow behaviour lives there and shared mechanisms do not: "Directions that implement shared mechanisms (used by many inputs) add coherently and remain high-curvature on average. This explains why retaining high curvature mass preserves general abilities, while removing low-curvature components preferentially suppresses recitation." (quoted in wassname's footnote on making values deep). wassname's recovery hypothesis is the other side: post-training made the model **spikier** with respect to the pre-training NLL, and Base sits somewhere smoother, so recovery should shrink the **steep** components of the merged weights (or cap the model's NLL sharpness, rung 5), not delete flat ones. The tension: steep directions also carry the shared mechanisms, so deleting them outright is expected to break the model; shrink gently and measure KL to Base. The Qwen edit that deleted flat components (`scripts/kfac_curvature.py`) tested Merullo's direction, not this one. Premise to check first: is Base's Fisher trace on pre-training text lower than Instruct's, and did post-training grow the weights more in steep directions than in flat ones?
+
+### Which pair
+
+Use OLMo 3 7B (`allenai/Olmo-3-1025-7B` vs `allenai/Olmo-3-7B-Instruct`): its pre-training data (Dolma 3, Dolmino) is public. Qwen3-4B-Base was pre-trained on trillions of tokens written by Qwen2.5 models ("question-answering, instructions", Qwen3 report section 3.1), so its base already behaves partly like an assistant; treat Qwen results as a second, contaminated pair.
+
 ### Ladder of constraints on `W + ΔW`, data-free to data-aware
 
 | Rung | Constraint on the merged weight | Metric uses | Cost |
