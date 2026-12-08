@@ -13,6 +13,8 @@ These are dated Markdown snapshots of public sources, not model outputs or oracl
 | Does another behavior persist? | [Sleeper Agents abstract](safety/sleeper-agents.md), [Persistent Pre-training Poisoning abstract](safety/persistent.md); these use different training procedures |
 | What are the downstream applications? | [Constitutional grafting](context/constitutional-grafting.md), [Secret Loyalties sprint](context/secret-loyalties.md) |
 | Which links are secondary? | [LessWrong roundup](context/lesswrong.md), [GGUF conversion](context/quantization.md) |
+| What did OLMo 3 train on, and with what optimiser? | [Olmo 3 report](olmo/olmo3-report.md) (Table 35: LRs), [stage-1](olmo/pretrain-script.md) and [midtraining](olmo/midtrain-script.md) scripts (AdamW, weight decay 0.1), [base](olmo/base-card.md) and [Instruct](olmo/instruct-card.md) cards, [Dolma 3 sample](olmo/dolma3-150b.md) |
+| What LoRA learning rate? | [LoRA Without Regret](olmo/lora-without-regret.md) (optimal LoRA LR is about 10x full fine-tuning) |
 | What does our pilot use? | [FineWeb](pilot/fineweb.md), [Qwen3-4B](pilot/qwen-chat.md), [Qwen3-4B-Base](pilot/qwen-base.md), [A100 price listing](pilot/a100-pricing.md) |
 
 Refresh all snapshots: `uv run --python 3.12 scripts/archive_sources.py`. Pass a source name (for example `studies/inkling`) to refresh only that file. No checkpoint files or datasets are included here.

@@ -50,6 +50,13 @@ SOURCES = [
  ('pilot/fineweb','FineWeb dataset card',HF+'datasets/HuggingFaceFW/fineweb/raw/9bb295ddab0e05d785b879661af7260fed5140fc/README.md','raw'),
  ('pilot/qwen-chat','Qwen3-4B model card',HF+'Qwen/Qwen3-4B/raw/1cfa9a7208912126459214e8b04321603b3df60c/README.md','raw'),
  ('pilot/qwen-base','Qwen3-4B-Base model card',HF+'Qwen/Qwen3-4B-Base/raw/906bfd4b4dc7f14ee4320094d8b41684abff8539/README.md','raw'),
+ ('olmo/olmo3-report','Team OLMo: Olmo 3 technical report','https://arxiv.org/html/2512.13961v2','paper'),
+ ('olmo/pretrain-script','OLMo-core: Olmo 3 7B stage-1 pretraining script','https://raw.githubusercontent.com/allenai/OLMo-core/main/src/scripts/official/OLMo3/OLMo-3-1025-7B-pretrain-1.py','raw'),
+ ('olmo/midtrain-script','OLMo-core: Olmo 3 7B midtraining script','https://raw.githubusercontent.com/allenai/OLMo-core/main/src/scripts/official/OLMo3/OLMo-3-1025-7B-midtrain.py','raw'),
+ ('olmo/base-card','Olmo 3 7B base model card',HF+'allenai/Olmo-3-1025-7B/raw/a81bae42db3975be1671e27b9c9a56da1a9f980f/README.md','raw'),
+ ('olmo/instruct-card','Olmo 3 7B Instruct model card',HF+'allenai/Olmo-3-7B-Instruct/raw/6e5971d9eba42665f5bd5a0fcf047f299ce1dccc/README.md','raw'),
+ ('olmo/dolma3-150b','Dolma 3 150B sample card',HF+'datasets/allenai/dolma3_mix-150B-1025/raw/afa92bfb22366821c5e6cd427cdd036b34b713ef/README.md','raw'),
+ ('olmo/lora-without-regret','Thinking Machines: LoRA Without Regret','https://thinkingmachines.ai/blog/lora/','article'),
  ('pilot/a100-pricing','Runpod A100 PCIe pricing','https://www.runpod.io/gpu-models/a100-pcie','price'),
 ]
 SCOPES = {'thread':'Thread text with permalinks; no media attachments', 'tweet':'Author post text', 'raw':'Source Markdown', 'json':'Source JSON', 'card':'Model card body', 'tree':'Archived file metadata', 'article':'Article body', 'expert':'Expert weight initializer excerpt', 'inkling':'Chart caption and chart accessibility labels', 'paper':'Article body with tables; no inline figures', 'sprint':'Sprint description and entry titles', 'abstract':'Research abstract / summary', 'roundup':'Paragraphs mentioning Morris or his checkpoint', 'price':'Pricing table / listing'}
