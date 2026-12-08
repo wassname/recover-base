@@ -315,4 +315,5 @@ if __name__ == '__main__':
     cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'l2', 'l2loss', 'l2dec', 'l2full']); cli.add_argument('--smoke', action='store_true')
     cli.add_argument('--lam-scale', type=float, default=1.0, help='l2loss: x gradient-matched lam; l2dec: penalty step / Adam step')
     cli.add_argument('--max-targets', type=int, default=None, help='scout: stop after this many targets')
-    a = cli.parse_args(); main(a.method, a.smoke, a.lam_scale, a.max_targets)
+    cli.add_argument('--source-order', action='store_true', help='train/score the first runs, which used rows in source order')
+    a = cli.parse_args(); SHUFFLE = not a.source_order; main(a.method, a.smoke, a.lam_scale, a.max_targets)
