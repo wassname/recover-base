@@ -234,5 +234,5 @@ class Lease:
 
 
 if __name__ == '__main__':
-    cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'l2', 'l2loss', 'l2dec', 'l2full']); cli.add_argument('--attach', action='store_true'); cli.add_argument('--lam-scale', type=float, default=1.0); cli.add_argument('--max-targets', type=int, default=None)
+    cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'head', 'l2', 'l2loss', 'l2dec', 'l2full']); cli.add_argument('--attach', action='store_true'); cli.add_argument('--lam-scale', type=float, default=1.0); cli.add_argument('--max-targets', type=int, default=None)
     a = cli.parse_args(); Lease(a.method, a.lam_scale, a.max_targets).run(a.attach)

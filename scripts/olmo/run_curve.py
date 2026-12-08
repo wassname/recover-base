@@ -70,6 +70,8 @@ def main(method, smoke, lam_scale=1.0, max_targets=None):
         + ('Merged-weight decay: c = %g x %g per step on M = W + sBA, decoupled from Adam. If unopposed by the NLL it shrinks M '
            'in the LoRA span by roughly 5-7%% over the run; Base is about 3.8%% smaller than Instruct. '
            'SHOULD: the median ||M||/||W_instruct|| logged below falls below 1 and the Fisher trace falls toward Base.\n\n' % (OLMO_LR, OLMO_WD) if method == 'l2' else '')
+        + ('Also LoRA on lm_head (frozen in plain); Base and Instruct lm_head differ by 47% (40% of that is a softmax-invariant shared row shift). '
+           'SHOULD: above plain-shuf at the same targets if the frozen output layer caps recovery.\n\n' if method == 'head' else '')
         + f'Live monitor every {CFG["mon_every"]} steps: KL gap closed on 10 WikiText validation windows, the K-FAC Fisher trace '
         f'of the model on 16 held-out Dolma chunks, and the median merged-weight norm ratio. '
         f'Stop rule, fixed before the run: KL gap closed < {KILL_BELOW:.0%} at the first check after {CFG["kill_at"]/1e6:g}M targets.')
@@ -137,7 +139,7 @@ def merged_norm_ratio(mods, w0):
 def train(out, log, method):
     dev = CFG['device']; data = CFG['data']
     x, mask = (np.load(data/p, mmap_mode='r') for p in ('train.npy', 'targets.npy')); assert mask.sum() == CFG['targets']
-    model = get_peft_model(CFG['load_chat']().to(dev), LoraConfig(r=RANK, lora_alpha=2*RANK, lora_dropout=0, target_modules=ALL_LINEAR, task_type='CAUSAL_LM'))
+    model = get_peft_model(CFG['load_chat']().to(dev), LoraConfig(r=RANK, lora_alpha=2*RANK, lora_dropout=0, target_modules=ALL_LINEAR + (['lm_head'] if method == 'head' else []), task_type='CAUSAL_LM'))
     params = [p for p in model.parameters() if p.requires_grad]; mods = lora_modules(model)
     assert all(p.dtype == torch.float32 for p in params), 'LoRA factors must be fp32 for small decoupled steps'
     if method == 'l2full': scale_base_layers(model)
@@ -321,7 +323,7 @@ def setup_smoke():
 
 
 if __name__ == '__main__':
-    cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'l2', 'l2loss', 'l2dec', 'l2full']); cli.add_argument('--smoke', action='store_true')
+    cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'head', 'l2', 'l2loss', 'l2dec', 'l2full']); cli.add_argument('--smoke', action='store_true')
     cli.add_argument('--lam-scale', type=float, default=1.0, help='l2loss: x gradient-matched lam; l2dec: penalty step / Adam step')
     cli.add_argument('--max-targets', type=int, default=None, help='scout: stop after this many targets')
     cli.add_argument('--source-order', action='store_true', help='train/score the first runs, which used rows in source order')
