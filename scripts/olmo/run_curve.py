@@ -14,6 +14,10 @@ Methods (identical data order, seed, LR; only the penalty differs):
   l2loss the user's design: (lam/2) sum ||W + s B A||_F^2 added to the loss, so its gradient goes through Adam with the NLL's
          and the LoRA learns -W wherever the NLL lets it. Gradient (analytic, W frozen): dB = lam s M A^T, dA = lam s B^T M.
          lam is fixed at step 1 so that ||grad penalty|| = ||grad NLL|| over the LoRA factors (neither dominates at the start).
+  l2dec  the same penalty on W + s B A, applied as a decoupled step after Adam (AdamW style): A -= c dA, B -= c dB with
+         dA, dB the penalty gradients. c is fixed once, at the end of warmup, so that the penalty's step is `--strength`
+         times the size of Adam's step on the LoRA factors (measured). Through Adam (l2loss) a steady penalty gradient
+         took over the update and cancelled W's top directions; decoupling keeps its share of each update fixed.
   l2full the same decay rate applied to the whole merged weight: M <- (1 - c) M every step, exactly as AdamW decays
          a full weight. W is frozen bf16, so the shrink is kept as one fp32 scalar g on every adapted base layer's
          output (g W x) and on B. The NLL can push back only through the LoRA (rank 32).
@@ -51,10 +55,10 @@ CFG = dict(device='cuda', data=DATA, targets=TARGETS, ckpts=CKPT_TARGETS, mon_ev
            load_base=lambda: load(BASE, BASE_REV), load_chat=lambda: load(INSTRUCT, INSTRUCT_REV), demo=True)
 
 
-def main(method, smoke, lam_scale=1.0):
+def main(method, smoke, lam_scale=1.0, max_targets=None):
     if smoke: setup_smoke()
     LAM_SCALE[0] = lam_scale
-    out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / (f'run-{method}' + (f'-x{lam_scale:g}' if lam_scale != 1.0 else ''))
+    out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / (f'run-{method}' + (f'-x{lam_scale:g}' if lam_scale != 1.0 else '') + (f'-{max_targets//10**6}M' if max_targets else ''))
     out.mkdir(parents=True, exist_ok=True); torch.manual_seed(717)
     def log(s):
         with (out/'run.md').open('a') as f: print(s, file=f)
@@ -69,6 +73,7 @@ def main(method, smoke, lam_scale=1.0):
         + f'Live monitor every {CFG["mon_every"]} steps: KL gap closed on 10 WikiText validation windows, the K-FAC Fisher trace '
         f'of the model on 16 held-out Dolma chunks, and the median merged-weight norm ratio. '
         f'Stop rule, fixed before the run: KL gap closed < {KILL_BELOW:.0%} at the first check after {CFG["kill_at"]/1e6:g}M targets.')
+    if max_targets: CFG['ckpts'] = tuple(c for c in CFG['ckpts'] if c <= max_targets); log(f'\nScout length: stop after {max_targets/1e6:g}M targets.')
     if not (out/'timing.tsv').exists(): train(out, log, method)
     score(out, log)
 
@@ -105,6 +110,16 @@ def penalty_grads(mods):
         MAt = (W @ A.to(W.dtype).T).float() + s * B @ (A @ A.T); BtM = (B.to(W.dtype).T @ W).float() + s * (B.T @ B) @ A
         out.append((A, s * BtM, B, s * MAt))
     return out
+
+
+@torch.no_grad()
+def adapter_size(mods):
+    """Median over matrices of ||s B A||_F / ||W||_F: how much of each weight the LoRA has rewritten."""
+    r = []
+    for m in mods:
+        A, B, s, W = m.lora_A['default'].weight.float(), m.lora_B['default'].weight.float(), m.scaling['default'], m.base_layer.weight
+        r.append(s * math.sqrt(((B.T @ B) * (A @ A.T)).sum().clamp_min(0).item()) / W.float().norm().item())
+    return float(np.median(r))
 
 
 @torch.no_grad()
@@ -156,15 +171,25 @@ def train(out, log, method):
                 lam = LAM_SCALE[0] * nll_n / pen_n; log(f'\nPenalty strength fixed at step 1: lam = {lam:.4g} = {LAM_SCALE[0]:g} x matched (||grad NLL|| {nll_n:.4g}, ||grad penalty / lam|| {pen_n:.4g}).\n')
             for A, gA, B, gB in pg: A.grad.add_(lam * gA); B.grad.add_(lam * gB)
         norm = torch.nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True)
+        if method == 'l2dec' and step == WARMUP: before = [p.detach().float().clone() for p in params]
         opt.step(); sched.step(); counted += n
         if method == 'l2': merged_decay(mods, OLMO_LR * OLMO_WD * warm(step-1))
+        if method == 'l2dec' and step >= WARMUP:
+            pg = penalty_grads(mods); dn = math.sqrt(sum(g.square().sum().item() for _, gA, _, gB in pg for g in (gA, gB)))
+            if step == WARMUP:  # calibrate once: Adam's step size on the factors, measured from this step's update
+                an = math.sqrt(sum((p.detach().float() - q).square().sum().item() for p, q in zip(params, before)))
+                c_dec = LAM_SCALE[0] * an / dn; del before
+                log(f'\nDecoupled penalty fixed at step {step}: c = {c_dec:.4g} (Adam step {an:.4g}, penalty direction {dn:.4g}, strength {LAM_SCALE[0]:g}).\n')
+            with torch.no_grad():
+                for A, gA, B, gB in pg: A.sub_(c_dec * gA); B.sub_(c_dec * gB)
         if method == 'l2full':
             k = 1 - OLMO_LR * OLMO_WD * warm(step-1); SCALE[0] *= k
             with torch.no_grad():
                 for m in mods: m.lora_B['default'].weight.mul_(k)
         if step % CFG['mon_every'] == 0 or step == steps:
             kl, tr = monitor(model, probe); gap = 1 - kl/kl0; nr = merged_norm_ratio(mods, w0)
-            log(f'| {counted/1e6:.2f} | {gap:.1%} | {tr:.4g} | {nr:.4f} |' + (f' penalty/NLL gradient {lam*pen_n/nll_n:.3f}' if method == 'l2loss' else ''))
+            rel = adapter_size(mods)
+            log(f'| {counted/1e6:.2f} | {gap:.1%} | {tr:.4g} | {nr:.4f} | adapter/W {rel:.4f} |' + (f' penalty/NLL gradient {lam*pen_n/nll_n:.3f}' if method == 'l2loss' else ''))
             with (out/'monitor.tsv').open('a') as f: print(step, counted, kl, tr, nr, sep='\t', file=f)
             if counted >= CFG['kill_at'] and not checked:
                 checked = True
@@ -176,7 +201,8 @@ def train(out, log, method):
         if step in (1, 50) or step % 200 == 0 or step == steps:
             mem = torch.cuda.max_memory_allocated()/2**30 if dev == 'cuda' else 0
             log(f'<!-- step {step}/{steps}: {counted:,} targets, {counted/(time.monotonic()-start):.0f} targets/s, grad norm {norm.item():.3f}, {mem:.1f} GiB peak -->')
-    assert not pending and counted == CFG['targets']
+        if counted >= CFG['ckpts'][-1] and not pending: break
+    assert not pending and counted >= CFG['ckpts'][-1]
     del model, opt
     if dev == 'cuda': torch.cuda.empty_cache()
 
@@ -265,7 +291,7 @@ def score(out, log):
 def setup_smoke():
     """Tiny random OLMo 3 pair and synthetic data on CPU: exercises every code path except the real weights and the demo."""
     from transformers import Olmo3Config, Olmo3ForCausalLM
-    torch.set_num_threads(4)
+    torch.set_num_threads(4); globals()['WARMUP'] = 2  # so the l2dec calibration step happens within the smoke
     cfg = Olmo3Config(vocab_size=64, hidden_size=32, intermediate_size=48, num_hidden_layers=2, num_attention_heads=2, num_key_value_heads=2, max_position_embeddings=2048)
     def tiny(seed): torch.manual_seed(seed); return Olmo3ForCausalLM(cfg)
     d = Path('outputs/olmo/smoke/data'); d.mkdir(parents=True, exist_ok=True); rng = np.random.default_rng(0)
@@ -279,6 +305,7 @@ def setup_smoke():
 
 
 if __name__ == '__main__':
-    cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'l2', 'l2loss', 'l2full']); cli.add_argument('--smoke', action='store_true')
-    cli.add_argument('--lam-scale', type=float, default=1.0, help='l2loss: multiply the gradient-matched penalty strength')
-    a = cli.parse_args(); main(a.method, a.smoke, a.lam_scale)
+    cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'l2', 'l2loss', 'l2dec', 'l2full']); cli.add_argument('--smoke', action='store_true')
+    cli.add_argument('--lam-scale', type=float, default=1.0, help='l2loss: x gradient-matched lam; l2dec: penalty step / Adam step')
+    cli.add_argument('--max-targets', type=int, default=None, help='scout: stop after this many targets')
+    a = cli.parse_args(); main(a.method, a.smoke, a.lam_scale, a.max_targets)

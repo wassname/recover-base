@@ -52,8 +52,9 @@ def offer_query():  # Blackwell RTX PRO 6000 (compute 12.0, 96 GB) or A100/H100 
 
 
 class Lease:
-    def __init__(self, method, lam_scale=1.0):
-        self.lam_scale = lam_scale; method_dir = method + (f'-x{lam_scale:g}' if lam_scale != 1.0 else '')
+    def __init__(self, method, lam_scale=1.0, max_targets=None):
+        self.lam_scale, self.max_targets = lam_scale, max_targets
+        method_dir = method + (f'-x{lam_scale:g}' if lam_scale != 1.0 else '') + (f'-{max_targets//10**6}M' if max_targets else '')
         self.method, self.run_name, self.label = method, f'run-{method_dir}', f'rb-olmo-{method_dir}'
         self.out = ROOT/'outputs/olmo/lease'/method_dir; self.out.mkdir(parents=True, exist_ok=True)
         self.state_path = ROOT/'.local'/f'lease-{method_dir}.json'; self.state_path.parent.mkdir(exist_ok=True)
@@ -90,8 +91,8 @@ class Lease:
 
     def rent(self):
         assert self.state is None, f'existing lease state {self.state_path}: use --attach or destroy first'
-        smoke = ROOT/'outputs/olmo/smoke'/self.run_name/'scores.tsv'
-        assert smoke.exists() and smoke.stat().st_mtime > (ROOT/'scripts/olmo/run_curve.py').stat().st_mtime, 'run the CPU smoke on the current code first'
+        code_time = (ROOT/'scripts/olmo/run_curve.py').stat().st_mtime
+        assert any(f.stat().st_mtime > code_time for f in (ROOT/'outputs/olmo/smoke').glob(f'run-{self.method}*/scores.tsv')), 'run the CPU smoke of this method on the current code first'
         offers = api('/bundles/?q=' + urllib.parse.quote(json.dumps(offer_query())))['offers']
         ok = [o for o in offers if o['dph_total'] <= MAX_RATE and o['inet_down_cost'] <= .01 and o['inet_up_cost'] <= .01
               and any(g in o['gpu_name'] for g in ('RTX PRO 6000', 'A100', 'H100'))]
@@ -152,7 +153,7 @@ class Lease:
         self.log('SETUP done: code, data, env and both models on the box')
 
     def start(self):
-        cmd = f'cd {REMOTE} && HF_HOME=/workspace/hf HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false .venv/bin/python -u scripts/olmo/run_curve.py {self.method} --lam-scale {self.lam_scale}'
+        cmd = f'cd {REMOTE} && HF_HOME=/workspace/hf HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false .venv/bin/python -u scripts/olmo/run_curve.py {self.method} --lam-scale {self.lam_scale}' + (f' --max-targets {self.max_targets}' if self.max_targets else '')
         run = f'{REMOTE}/outputs/olmo/{self.run_name}'
         script = f'set +e; mkdir -p {run}; {cmd} >> {run}/job.log 2>&1; echo $? > {run}/job.exit'
         self.remote(f'rm -f {run}/job.exit; tmux new-session -d -s job ' + shlex.quote('bash -lc ' + shlex.quote(script)), timeout=30)
@@ -233,5 +234,5 @@ class Lease:
 
 
 if __name__ == '__main__':
-    cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'l2', 'l2loss', 'l2full']); cli.add_argument('--attach', action='store_true'); cli.add_argument('--lam-scale', type=float, default=1.0)
-    a = cli.parse_args(); Lease(a.method, a.lam_scale).run(a.attach)
+    cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'l2', 'l2loss', 'l2dec', 'l2full']); cli.add_argument('--attach', action='store_true'); cli.add_argument('--lam-scale', type=float, default=1.0); cli.add_argument('--max-targets', type=int, default=None)
+    a = cli.parse_args(); Lease(a.method, a.lam_scale, a.max_targets).run(a.attach)
