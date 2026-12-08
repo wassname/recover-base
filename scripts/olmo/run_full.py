@@ -1,0 +1,184 @@
+"""OLMo 3 7B Instruct -> Base: full fine-tuning on Dolma 3 (every weight, incl. lm_head, embeddings and norm gains).
+
+Question: is rank-32 LoRA what caps recovery near 56% KL gap closed? Base and Instruct differ by ~26% in every block
+matrix and 47% in lm_head (outputs/olmo/geometry.tsv), and rank 32 holds only 4-10% of the block difference.
+Compared with run-plain-shuf (LoRA, same data order, seed and batch) at the same targets.
+
+Same data, row order, batch and scoring as run_curve.py. Differences: all weights train; AdamW betas (0.9, 0.95)
+as in OLMo pre-training; LR warmup then cosine decay to 0 at the end of the run; bf16 weights and moments with
+a Kahan compensation buffer (fp32 AdamW would need ~112 GB; this needs ~75 GB + activations). Checkpoints go to outputs/olmo/ckpt/ (14.6 GB each, not retrieved).
+
+    uv run python scripts/olmo/run_full.py --lr 1e-5 --max-targets 4000000   # GPU, >= 94 GB card
+    uv run python scripts/olmo/run_full.py --smoke                           # CPU, tiny random model
+"""
+import argparse
+import collections
+import csv
+import json
+import math
+from pathlib import Path
+import shlex
+import shutil
+import sys
+import time
+
+import numpy as np
+import torch
+from torch.nn import functional as F
+from torch.utils.checkpoint import checkpoint
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from demo import demo
+from olmo import run_curve as rc
+
+WARMUP, BETAS, CHUNK = 50, (0.9, 0.95), 1 << 25  # CHUNK: elements per optimizer slice, bounds fp32 temporaries to ~0.13 GB each
+GROUPS = ('trunk', 'lm_head', 'norm', 'embed')
+
+
+def group(name):
+    return 'lm_head' if 'lm_head' in name else 'embed' if 'embed_tokens' in name else 'norm' if 'norm' in name else 'trunk'
+
+
+@torch.no_grad()
+def adamw_kahan(named, state, lr, step, wd=0., eps=1e-8, measure=False):
+    """AdamW on bf16 weights with a bf16 Kahan compensation buffer per weight: the rounding error of each write is kept
+    and added back next step, so updates far below bf16 resolution (~0.4% of a weight) accumulate instead of vanishing.
+    Moments are bf16, rounded to nearest. Returns ||ΔW||^2 of the stored bf16 weights per group when `measure`."""
+    moved = collections.defaultdict(float); b1, b2 = BETAS
+    for name, p in named:
+        m, v, c = state[name]; pf, gf, mf, vf, cf = p.view(-1), p.grad.view(-1), m.view(-1), v.view(-1), c.view(-1)
+        for i in range(0, pf.numel(), CHUNK):
+            sl = slice(i, i + CHUNK); g = gf[sl].float(); w = pf[sl].to(torch.float32, copy=True); exact = w + cf[sl].float()
+            m32 = mf[sl].float().mul_(b1).add_(g, alpha=1-b1); v32 = vf[sl].float().mul_(b2).addcmul_(g, g, value=1-b2)
+            exact -= lr * ((m32 / (1-b1**step)) / (v32 / (1-b2**step)).sqrt_().add_(eps) + wd * exact)
+            pf[sl] = exact; cf[sl] = exact - pf[sl].float(); mf[sl] = m32; vf[sl] = v32
+            if measure: moved[group(name)] += (pf[sl].float() - w).square().sum().item()
+        p.grad = None
+    return moved
+
+
+@torch.no_grad()
+def weight_stats(named, w0):
+    """Per group: ||W - W0|| / ||W0|| and ||W|| / ||W0||, with W0 held in CPU RAM."""
+    d2, n2, w2 = (collections.defaultdict(float) for _ in range(3))
+    for name, p in named:
+        k = group(name); ref = w0[name].to(p.device, non_blocking=True).float(); w = p.float()
+        d2[k] += (w - ref).square().sum().item(); n2[k] += ref.square().sum().item(); w2[k] += w.square().sum().item()
+    return {k: (math.sqrt(d2[k]/n2[k]), math.sqrt(w2[k]/n2[k]), n2[k]) for k in n2}
+
+
+def lr_at(step, peak, steps):
+    return peak * step / WARMUP if step <= WARMUP else peak * 0.5 * (1 + math.cos(math.pi * min(1., (step - WARMUP) / (steps - WARMUP))))
+
+
+def main(lr, wd, max_targets, smoke):
+    if smoke: rc.setup_smoke(); globals()['WARMUP'] = 2
+    cfg = rc.CFG; cfg['ckpts'] = tuple(c for c in cfg['ckpts'] if c <= max_targets) if not smoke else cfg['ckpts']
+    name = f'run-full-lr{lr:g}' + (f'-wd{wd:g}' if wd else '') + f'-{max_targets//10**6}M-shuf'
+    out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / name; out.mkdir(parents=True, exist_ok=True)
+    ckdir = out.parent / 'ckpt' / name; torch.manual_seed(717)
+    def log(s):
+        with (out/'run.md').open('a') as f: print(s, file=f)
+        print(s, flush=True)
+    log(f'\n# OLMo 3 7B Instruct -> Base, full fine-tuning on Dolma 3\n\n{__doc__.split(chr(10)+chr(10))[1]}\n\n'
+        f'argv: `{shlex.join(sys.argv)}`\n\n' + rc.config_table({
+            'trained': 'every weight: blocks, lm_head, embeddings, norm gains', 'precision': 'bf16 weights, grads and Adam moments; Kahan-compensated weight updates (bf16 buffer)',
+            'optimizer': f'AdamW peak lr {lr:g}, betas {BETAS}, weight_decay {wd:g} (decoupled), grad clip 1.0',
+            'schedule': f'{WARMUP}-step linear warmup, then cosine to 0 at {cfg["ckpts"][-1]/1e6:g}M targets',
+            'batch': f'{rc.ROWS_PER_STEP} x 2048-token rows per step', 'row order': 'shuffled (seed 717), as run-plain-shuf',
+            'checkpoints (targets)': ', '.join(f'{c/1e6:g}M' for c in cfg['ckpts']), 'checkpoint dir': f'`{ckdir}` (not retrieved)', 'seed': 717}) + '\n\n'
+        + rc.MONITOR_DOC
+        + 'Weights: ΔW/W0 = ||W - W0|| / ||W0|| per group (W0 = Instruct); step move = ||one step\'s ΔW|| / ||W||, on the monitor step.\n\n'
+        'TODO validate (55%): KL gap closed and calibrated KL gap closed exceed run-plain-shuf at the same targets (56.0% KL at 1M, 55.0% at 4M).\n\n'
+        'SHOULD [training objective]: held-out Dolma NLL falls below Instruct\'s and stays down. ELSE the LR is too high for full fine-tuning.\n\n'
+        'SHOULD [Kahan-compensated bf16]: step move (of the stored bf16 weights) falls with lr but stays > 0 up to the last row. ELSE updates are lost to rounding.')
+    if not (out/'timing.tsv').exists(): train(out, ckdir, log, lr, wd)
+    score(out, ckdir, log)
+    shutil.rmtree(ckdir)  # 14.6 GB each; scores, monitor and demo are the record
+
+
+def train(out, ckdir, log, peak, wd):
+    cfg = rc.CFG; dev = cfg['device']; data = cfg['data']
+    x, mask = (np.load(data/p, mmap_mode='r') for p in ('train.npy', 'targets.npy')); assert mask.sum() == cfg['targets']
+    model = cfg['load_chat']().to(dev, torch.bfloat16); named = [(n, p) for n, p in model.named_parameters()]
+    for _, p in named: p.requires_grad_(True)
+    w0 = {n: p.detach().to('cpu', copy=True) for n, p in named}
+    state = {n: (torch.zeros_like(p), torch.zeros_like(p), torch.zeros_like(p)) for n, p in named}  # m, v, Kahan compensation
+    log(f'Trainable parameters: {sum(p.numel() for _, p in named):,}; by group: '
+        + ', '.join(f'{k} {sum(p.numel() for n, p in named if group(n) == k):,}' for k in GROUPS) + '.')
+    probe = rc.probe_set(dev)
+    base = cfg['load_base']().to(dev).eval()
+    for p in base.parameters(): p.requires_grad_(False)
+    mb = rc.monitor(base, probe, reference=True); del base
+    if dev == 'cuda': torch.cuda.empty_cache()
+    m0 = rc.monitor(model, probe); kl0, kl0_t = m0['kl'], m0['kl_t']
+    log(f'\nMonitor at 0: Instruct KL to Base {kl0:.4f} at T=1, {kl0_t:.4f} at its T*={m0["t"]}; Fisher trace Instruct {m0["fisher"]:.4g}, '
+        f'Base {mb["fisher"]:.4g}; held-out Dolma NLL Instruct {m0["nll"]:.4f}, Base {mb["nll"]:.4f}.')
+    if dev == 'cuda': model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
+    model.train(); trunk, head = model.model, model.lm_head
+    def token_loss(h, y): return F.cross_entropy(head(h).float(), y, ignore_index=-100, reduction='sum')
+    steps = math.ceil(cfg['ckpts'][-1] / (cfg['targets']/len(x)) / rc.ROWS_PER_STEP)  # cosine ends here
+    order = np.random.default_rng(717).permutation(len(x))
+    counted, start, pending, win, wrows = 0, time.monotonic(), list(cfg['ckpts']), rc.Window(), []
+    log(f'\n\n## train -> about {steps} steps\n\n'
+        '| targets (M) | KL gap closed↑ | calibrated KL gap closed↑ | T* | Dolma NLL↓ | train NLL↓ | lr | grad norm mean | grad norm max | clipped | '
+        'Fisher trace | step move trunk | ΔW/W0 trunk | ΔW/W0 lm_head | targets/s | peak GiB |\n'
+        '|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
+    for step, row in enumerate(range(0, len(x), rc.ROWS_PER_STEP), 1):
+        rows = order[row:min(row+rc.ROWS_PER_STEP, len(x))]; n = int(mask[rows].sum()); step_nll = 0.
+        for ids, keep in zip(x[rows], mask[rows], strict=True):
+            a = torch.tensor(ids.copy(), dtype=torch.long, device=dev); y = a.masked_fill(~torch.tensor(keep.copy(), device=dev), -100)[1:]
+            h = trunk(input_ids=a[None], use_cache=False).last_hidden_state[0,:-1]
+            loss = sum(checkpoint(token_loss, h[i:i+256], y[i:i+256], use_reentrant=False) for i in range(0, len(y), 256))
+            (loss/n).backward(); step_nll += loss.item()
+        norm = torch.nn.utils.clip_grad_norm_([p for _, p in named], 1.0, error_if_nonfinite=True); win.add(step_nll, n, norm.item())
+        lr = lr_at(step, peak, max(steps, WARMUP+1)); mon = step % cfg['mon_every'] == 0 or step == steps
+        moved = adamw_kahan(named, state, lr, step, wd, measure=mon); counted += n
+        if mon:
+            m = rc.monitor(model, probe); ws = weight_stats(named, w0); tn, gm, gx, clip = win.row()
+            mem = torch.cuda.max_memory_allocated()/2**30 if dev == 'cuda' else 0
+            mv = {k: math.sqrt(moved[k] / (ws[k][1]**2 * ws[k][2])) for k in ws}  # ||ΔW_step|| / ||W||
+            log(f'| {counted/1e6:.2f} | {1-m["kl"]/kl0:.1%} | {1-m["kl_t"]/kl0_t:.1%} | {m["t"]} | {m["nll"]:.4f} | {tn:.4f} | {lr:.2g} | {gm:.3f} | {gx:.3f} | {clip:.0%} | '
+                f'{m["fisher"]:.4g} | {mv["trunk"]:.2e} | {ws["trunk"][0]:.4f} | {ws["lm_head"][0]:.4f} | {counted/(time.monotonic()-start):.0f} | {mem:.1f} |')
+            wrows.append((counted, lr, *[v for k in GROUPS for v in (mv[k], ws[k][0], ws[k][1])]))
+            with (out/'monitor.tsv').open('a') as f: print(step, counted, m['kl'], m['fisher'], float('nan'), float('nan'), m['nll'], m['kl_t'], m['t'], tn, gm, gx, clip, lr, sep='\t', file=f)
+        if pending and counted >= pending[0]:
+            if dev == 'cuda': torch.cuda.synchronize()
+            sec = time.monotonic()-start; pending.pop(0); model.save_pretrained(ckdir/f'step-{step}')
+            with (out/'timing.tsv').open('a') as f: print(step, counted, f'{sec:.1f}', 1.0, sep='\t', file=f)
+        if not pending: break
+    assert counted >= cfg['ckpts'][-1]
+    log(f'\nTrained {counted:,} targets in {time.monotonic()-start:.0f} s.\n\n### weights by group\n\n'
+        '| targets (M) | lr | ' + ' | '.join(f'{k} step move | {k} ΔW/W0 | {k} norm/W0' for k in GROUPS) + ' |\n|---:|---:|' + '---:|' * 3 * len(GROUPS) + '\n'
+        + '\n'.join(f'| {r[0]/1e6:.2f} | {r[1]:.2g} | ' + ' | '.join(f'{v:.3e}' if i % 3 == 0 else f'{v:.4f}' for i, v in enumerate(r[2:])) + ' |' for r in wrows)
+        + '\n\nInstruct -> Base, for scale: ΔW/W0 ≈ 0.26 in block matrices, 0.47 lm_head, 0.03 embeddings and norm gains (outputs/olmo/geometry.tsv).')
+    with (out/'weights.tsv').open('w') as f:
+        csv.writer(f, delimiter='\t', lineterminator='\n').writerows([('targets', 'lr', *[f'{k}_{q}' for k in GROUPS for q in ('step_move', 'dW_W0', 'norm_W0')]), *wrows])
+    del model, state, w0
+    if dev == 'cuda': torch.cuda.empty_cache()
+
+
+@torch.inference_mode()
+def score(out, ckdir, log):
+    cfg = rc.CFG; dev = cfg['device']
+    base = cfg['load_base']().to(dev).eval(); chat = cfg['load_chat']().to(dev).eval()
+    timing = [tuple(map(float, r)) for r in csv.reader((out/'timing.tsv').open(), delimiter='\t')]
+    sets = {'dolma': json.loads((cfg['data']/'held.json').read_text()), **{f'wikitext_{k}': v for k, v in json.loads((cfg['data']/'wikitext.json').read_text()).items()}}
+    cur = {}
+    def get(name):
+        if name in ('base', 'chat'): return {'base': base, 'chat': chat}[name]
+        if name not in cur:
+            cur.clear(); m = type(chat).from_pretrained(ckdir/f'step-{name[1:]}', dtype=torch.bfloat16, attn_implementation='sdpa').to(dev).eval()
+            if dev == 'cuda': torch.cuda.empty_cache()
+            cur[name] = m
+        return cur[name]
+    run = lambda name, split, temps=(1.,): rc.measure(get(name), base, sets[split], dev, temps)
+    last = f's{int(timing[-1][0])}'
+    demo_last = lambda: demo(get(last), f'Recovered ({out.name}, {timing[-1][1]/1e6:.0f}M Dolma 3 targets)', log, rc.PAIR)
+    rc.score_table([('base', 0), ('chat', 0), *[(f's{int(s)}', int(c)) for s, c, *_ in timing]], run, log, out, demo_last if cfg['demo'] else None)
+
+
+if __name__ == '__main__':
+    cli = argparse.ArgumentParser(); cli.add_argument('--lr', type=float, default=1e-5); cli.add_argument('--wd', type=float, default=0.)
+    cli.add_argument('--max-targets', type=int, default=4_000_000); cli.add_argument('--smoke', action='store_true')
+    a = cli.parse_args(); main(a.lr, a.wd, a.max_targets, a.smoke)
