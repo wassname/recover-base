@@ -13,9 +13,10 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import PercentFormatter
 import numpy as np
 
-METHODS = [('run-plain', 'plain LoRA', '#00645f'), ('run-l2loss-x0.1', '+ L2 on W + ΔW (0.1x)', '#b5651d'),
-           ('run-l2loss', '+ L2 on W + ΔW (1x, stopped)', '#a33'), ('run-l2', '+ decoupled decay, OLMo rate', '#5a6fa8')]
-CUTS = (2e6, 10e6, 20e6)
+METHODS = [('run-plain-shuf', 'plain LoRA', '#00645f'), ('run-l2dec-x0.1-shuf', '+ L2 on W + ΔW', '#b5651d')]
+SWEEP = [('run-l2dec-x0.01-4M', '1%'), ('run-l2dec-x0.03-4M', '3%'), ('run-l2dec-x0.1-4M', '10%'), ('run-l2dec-x0.3-4M', '30%'),
+         ('run-l2dec-4M', '100%'), ('run-l2loss-x0.1', 'in the loss, 0.1x'), ('run-l2loss', 'in the loss, 1x')]
+CUTS = (2e6, 8e6, 20e6)  # checkpoints exist at 2, 4, 8, 12, 16, 20M
 
 
 def load(run, split):
@@ -50,8 +51,8 @@ def main(root, out, split):
             lease = root/'lease'/d.removeprefix('run-')/'lease.json'
             rate = json.loads(lease.read_text())['hourly_rate'] if lease.exists() else float('nan')
             runs[d] = dict(label=label, color=color, rate=rate, **load(root/d, split))
-    assert 'run-plain' in runs, f'no plain run under {root}'
-    ref = runs['run-plain']
+    assert 'run-plain-shuf' in runs, f'no plain run under {root}'
+    ref = runs['run-plain-shuf']
     # Table: KL gap and hidden-state gap at each cut; tokens and cost to reach 50% KL gap closed.
     fmt = lambda v: '' if v is None else f'{v:.1%}'
     lines = [f'| method | KL gap closed↑ {" | ".join(f"{c/1e6:g}M" for c in CUTS[1:])} | hidden-state gap closed↑ | tokens to 50% | $ to 50% |',
@@ -66,6 +67,14 @@ def main(root, out, split):
         lines.append(f"| {r['label']} | " + ' | '.join(fmt(at(r['pts'], c, 1)) for c in CUTS) + ' | ' + ' | '.join(fmt(at(r['pts'], c, 2)) for c in CUTS)
                      + f" | {'not reached' if x is None else f'{x/1e6:.1f}M'} | {'' if secs is None else f'${secs/3600*r['rate']:.2f}'} |")
     table = '\n'.join(lines)
+    # L2 strength sweep (decoupled step = share of Adam's step; 'in the loss' = through Adam). Web-only data at <=4M tokens.
+    sw = ['', '', '| L2 on W + ΔW, strength | KL 1M↑ | KL 2M↑ | KL 4M↑ | hidden 4M↑ |', '|:--|--:|--:|--:|--:|']
+    for d, lab in SWEEP:
+        if (root/d/'scores.tsv').exists():
+            r = load(root/d, split)['pts']; sw.append(f'| {lab} | ' + ' | '.join(fmt(at(r, c, 1)) for c in (1e6, 2e6, 4e6)) + f' | {fmt(at(r, 4e6, 2))} |')
+    if 'run-plain-shuf' in runs or 'run-plain' in runs:
+        r = ref['pts']; sw.insert(3, f'| *none (plain LoRA)* | ' + ' | '.join(fmt(at(r, c, 1)) for c in (1e6, 2e6, 4e6)) + f' | {fmt(at(r, 4e6, 2))} |')
+    table += '\n'.join(sw)
     (out/f'olmo-table-{split}.md').write_text(table + '\n')
     print(table)
 
