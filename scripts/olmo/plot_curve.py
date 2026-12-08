@@ -13,7 +13,7 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import PercentFormatter
 import numpy as np
 
-METHODS = [('run-plain-shuf', 'plain LoRA', '#00645f'), ('run-l2dec-x0.1-shuf', '+ L2 on W + ΔW', '#b5651d')]
+METHODS = [('run-plain-shuf', 'plain LoRA', '#00645f'), ('run-l2dec-x0.1-shuf', '+ L2 on W + ΔW (decoupled, 10% of Adam step)', '#b5651d')]
 SWEEP = [('run-l2dec-x0.01-4M', '1%'), ('run-l2dec-x0.03-4M', '3%'), ('run-l2dec-x0.1-4M', '10%'), ('run-l2dec-x0.3-4M', '30%'),
          ('run-l2dec-4M', '100%'), ('run-l2loss-x0.1', 'in the loss, 0.1x'), ('run-l2loss', 'in the loss, 1x')]
 CUTS = (2e6, 8e6, 20e6)  # checkpoints exist at 2, 4, 8, 12, 16, 20M
@@ -72,8 +72,8 @@ def main(root, out, split):
     for d, lab in SWEEP:
         if (root/d/'scores.tsv').exists():
             r = load(root/d, split)['pts']; sw.append(f'| {lab} | ' + ' | '.join(fmt(at(r, c, 1)) for c in (1e6, 2e6, 4e6)) + f' | {fmt(at(r, 4e6, 2))} |')
-    if 'run-plain-shuf' in runs or 'run-plain' in runs:
-        r = ref['pts']; sw.insert(3, f'| *none (plain LoRA)* | ' + ' | '.join(fmt(at(r, c, 1)) for c in (1e6, 2e6, 4e6)) + f' | {fmt(at(r, 4e6, 2))} |')
+    if (root/'run-plain'/'scores.tsv').exists():  # the scouts trained in source order (web only up to 4M), like run-plain
+        r = load(root/'run-plain', split)['pts']; sw.insert(4, f'| *none (plain LoRA, same data order)* | ' + ' | '.join(fmt(at(r, c, 1)) for c in (1e6, 2e6, 4e6)) + f' | {fmt(at(r, 4e6, 2))} |')
     table += '\n'.join(sw)
     (out/f'olmo-table-{split}.md').write_text(table + '\n')
     print(table)
@@ -95,7 +95,7 @@ def main(root, out, split):
     for a, lab in ((ax, 'KL gap to Base closed'), (hx, 'Hidden-state gap\nto Base closed')):
         a.axhline(0, color='#728087', lw=.8); a.yaxis.set_major_formatter(PercentFormatter(1, decimals=0)); a.set_ylabel(lab)
         a.grid(axis='y', color='#d4dce0', lw=.7); a.set_axisbelow(True); a.spines[['right', 'top']].set_visible(False)
-    ax.legend(loc='lower right', frameon=True, framealpha=.95, fontsize=9.5)
+    ax.legend(loc='lower right', frameon=True, framealpha=.95, fontsize=9.5); hx.margins(y=0.1)
     hx.set_xscale('log'); ticks = [X0, .25, .5, 1, 2, 4, 8, 20]; hx.set_xticks(ticks, ['0', '0.25', '0.5', '1', '2', '4', '8', '20'])
     hx.set_xlabel('Dolma 3 training tokens (millions, log scale; 0 = unchanged Instruct)')
     ks = sorted(ref['timing']); xs = np.array(ks)/1e6; hs = np.array([ref['timing'][k] for k in ks])/60

@@ -1,6 +1,15 @@
 # Recovering a base model from a chat model
 <!-- Drafted by Claude (Opus) for wassname, 2026-12-06, revising the earlier Pi/OpenAI draft. -->
 
+## OLMo 3 7B: training Instruct on its own pre-training text
+<!-- Drafted by Pi/Claude, 2026-12-08. -->
+
+![OLMo 3 7B Instruct to Base: gap closed vs Dolma 3 training tokens](docs/results/olmo-curve-wikitext_test.png)
+
+LoRA on every linear layer, trained on Dolma 3 (the base model's pre-training text), removes about 55% of the next-token KL gap between OLMo 3 7B Instruct and its released base within 1–2M tokens (10–20 minutes on one A100), and about 21% of the hidden-state gap. More training does not help. An L2 penalty on the merged weights W + ΔW did nothing when weak and made the model worse at every strength that changed the weights. Instruct with only its temperature changed closes 13%. Details, the strength sweep, Morris's demo prompts and caveats: [docs/olmo-recovery.md](docs/olmo-recovery.md).
+
+## Qwen3-4B (first experiments)
+
 ![WikiText gap to Qwen3-4B-Base closed versus FineWeb training](docs/results/wikitext-cost-curve.png)
 
 <!-- Caption drafted by Pi/OpenAI. -->
