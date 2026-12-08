@@ -80,22 +80,27 @@ def main(root, out, split):
 
     fig, (ax, hx) = plt.subplots(2, 1, figsize=(8.8, 8.2), sharex=True, height_ratios=[1.5, 1], layout='constrained')
     gray = '#59646b'
+    X0 = 0.1  # log axis: unchanged Instruct (0 tokens) is drawn at 0.1M and labelled 0
+    ends = {1: [], 2: []}
     for d, r in runs.items():
-        x = np.array([p[0] for p in r['pts']])/1e6
+        x = np.maximum(np.array([p[0] for p in r['pts']])/1e6, X0)
         for a, col in ((ax, 1), (hx, 2)):
             y = np.array([p[col] for p in r['pts']])
             a.plot(x, y, 'o-', ms=4, lw=2, color=r['color'], label=r['label'])
-            a.annotate(f'{y[-1]:.0%}', (x[-1], y[-1]), xytext=(6, 0), textcoords='offset points', color=r['color'], fontsize=10, va='center')
+            others = list(ends[col]); dy = 0 if not others else (9 if y[-1] >= others[0] else -9); ends[col].append(y[-1])
+            if others: a.texts[-1].xyann = (6, -dy)  # move the earlier label the other way
+            a.annotate(f'{y[-1]:.0%}', (x[-1], y[-1]), xytext=(6, dy), textcoords='offset points', color=r['color'], fontsize=10, va='center')
     ax.axhline(ref['temp_gap'], color=gray, ls=(0, (4, 3)), lw=1.2)
     ax.annotate(f"Instruct at temperature {ref['temp']:g}, no training: {ref['temp_gap']:.0%}", (0.3, ref['temp_gap']), xytext=(0, 4), textcoords='offset points', color=gray, fontsize=9.5)
     for a, lab in ((ax, 'KL gap to Base closed'), (hx, 'Hidden-state gap\nto Base closed')):
         a.axhline(0, color='#728087', lw=.8); a.yaxis.set_major_formatter(PercentFormatter(1, decimals=0)); a.set_ylabel(lab)
         a.grid(axis='y', color='#d4dce0', lw=.7); a.set_axisbelow(True); a.spines[['right', 'top']].set_visible(False)
     ax.legend(loc='lower right', frameon=True, framealpha=.95, fontsize=9.5)
-    hx.set_xlabel('Dolma 3 training tokens (millions)')
-    ks = sorted(ref['timing']); xs = np.array([0] + ks)/1e6; hs = np.array([0] + [ref['timing'][k] for k in ks])/3600
-    top = ax.twiny(); top.set_xlim(ax.get_xlim()); ht = np.arange(0, hs[-1] + 1e-9, .5)
-    top.set_xticks(np.interp(ht, hs, xs), [f'{v:g}' for v in ht]); top.set_xlabel('Training hours on one A100 80GB (plain LoRA run, measured)')
+    hx.set_xscale('log'); ticks = [X0, .25, .5, 1, 2, 4, 8, 20]; hx.set_xticks(ticks, ['0', '0.25', '0.5', '1', '2', '4', '8', '20'])
+    hx.set_xlabel('Dolma 3 training tokens (millions, log scale; 0 = unchanged Instruct)')
+    ks = sorted(ref['timing']); xs = np.array(ks)/1e6; hs = np.array([ref['timing'][k] for k in ks])/60
+    top = ax.twiny(); top.set_xscale('log'); top.set_xlim(ax.get_xlim()); hm = [m for m in (2, 5, 10, 30, 60, 120, 180) if m <= hs[-1]]
+    top.set_xticks(np.interp(hm, hs, xs), [f'{m} min' if m < 60 else f'{m//60} h' for m in hm]); top.minorticks_off(); top.set_xlabel('Training time on one A100 80GB (plain LoRA run, measured)')
     top.spines[['right', 'left', 'bottom']].set_visible(False); top.tick_params(axis='x', colors=gray)
     fig.suptitle('OLMo 3 7B Instruct → Base: training on Dolma 3 (WikiText test)' if split == 'wikitext_test' else f'OLMo 3 7B Instruct → Base ({split})',
                  ha='left', x=.03, fontsize=15, fontweight='bold')
