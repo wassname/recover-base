@@ -2,10 +2,10 @@
 # Is this rented box worth keeping? Run right after the first SSH, before any setup:
 #   ssh -p PORT root@HOST 'bash -s' < host_check.sh
 # Prints one line per check and a final HOST_CHECK PASS|FAIL line; exits 1 on FAIL. On FAIL destroy the box and exclude the machine.
-# Thresholds (env): MIN_DOWN_MBS=50 MIN_DISK_MBS=300 MIN_CUDA=12.0 MIN_FREE_GB=200 MIN_TFLOPS=60 TEST_DIR=/workspace
+# Thresholds (env): MIN_DOWN_MBS=50 MIN_DISK_MBS=300 MIN_CUDA=12.0 MIN_FREE_GB=200 MIN_TFLOPS (default 40% of the card's BF16 spec, else 60) TEST_DIR=/workspace
 # -- PI/Claude, 2026-11-16
 set -u
-MIN_DOWN_MBS=${MIN_DOWN_MBS:-50}; MIN_TFLOPS=${MIN_TFLOPS:-60}; MIN_DISK_MBS=${MIN_DISK_MBS:-300}; MIN_CUDA=${MIN_CUDA:-12.0}; MIN_FREE_GB=${MIN_FREE_GB:-200}
+MIN_DOWN_MBS=${MIN_DOWN_MBS:-50}; [ -n "${MIN_TFLOPS:-}" ] && MIN_TFLOPS_SET=1; MIN_TFLOPS=${MIN_TFLOPS:-60}; MIN_DISK_MBS=${MIN_DISK_MBS:-300}; MIN_CUDA=${MIN_CUDA:-12.0}; MIN_FREE_GB=${MIN_FREE_GB:-200}
 TEST_DIR=${TEST_DIR:-/workspace}; [ -d "$TEST_DIR" ] || TEST_DIR=$PWD
 # ~1 GB of a public Hugging Face file: the same CDN the model weights come from
 URL=${SPEED_URL:-https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct/resolve/main/model.safetensors}
@@ -43,6 +43,14 @@ for _ in range(n): a @ b
 torch.cuda.synchronize(); print(f"{2 * 8192**3 * n / (time.time() - t) / 1e12:.0f}")
 EOF
 )
+# Floor = 40% of the card's dense BF16 spec (NVIDIA datasheets), unless MIN_TFLOPS is set. Measured 8192^2 bf16 matmul on a
+# healthy A100 80GB PCIe: ~238 TFLOPS (Quarel 2024), 258 sustained (stas00 ml-engineering); H100 SXM ~790 (Jarvislabs).
+spec=0
+case "$gpu" in
+  *"RTX PRO 6000"*Max-Q*) spec=439 ;; *"RTX PRO 6000"*) spec=504 ;; *H200*|*"H100 SXM"*|*H100*HBM3*) spec=989 ;;
+  *H100*) spec=756 ;; *A100*) spec=312 ;; *"RTX 6000 Ada"*) spec=364 ;; *L40S*) spec=362 ;; *4090*) spec=165 ;; *3090*) spec=71 ;;
+esac
+[ -z "${MIN_TFLOPS_SET:-}" ] && [ "$spec" -gt 0 ] && MIN_TFLOPS=$(( spec * 40 / 100 ))
 if [ -n "$tf" ]; then check "bf16 matmul" "$tf" "$MIN_TFLOPS" TFLOPS; else echo "note  bf16 matmul skipped: no python with torch+CUDA in the image (run it after setup)"; fi
 
 [ "$fail" = 0 ] && echo "HOST_CHECK PASS" || { echo "HOST_CHECK FAIL"; exit 1; }
