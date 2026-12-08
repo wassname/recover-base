@@ -2,10 +2,10 @@
 # Is this rented box worth keeping? Run right after the first SSH, before any setup:
 #   ssh -p PORT root@HOST 'bash -s' < host_check.sh
 # Prints one line per check and a final HOST_CHECK PASS|FAIL line; exits 1 on FAIL. On FAIL destroy the box and exclude the machine.
-# Thresholds (env): MIN_DOWN_MBS=50 MIN_DISK_MBS=300 MIN_CUDA=12.0 MIN_FREE_GB=200 TEST_DIR=/workspace
+# Thresholds (env): MIN_DOWN_MBS=50 MIN_DISK_MBS=300 MIN_CUDA=12.0 MIN_FREE_GB=200 MIN_TFLOPS=60 TEST_DIR=/workspace
 # -- PI/Claude, 2026-11-16
 set -u
-MIN_DOWN_MBS=${MIN_DOWN_MBS:-50}; MIN_DISK_MBS=${MIN_DISK_MBS:-300}; MIN_CUDA=${MIN_CUDA:-12.0}; MIN_FREE_GB=${MIN_FREE_GB:-200}
+MIN_DOWN_MBS=${MIN_DOWN_MBS:-50}; MIN_TFLOPS=${MIN_TFLOPS:-60}; MIN_DISK_MBS=${MIN_DISK_MBS:-300}; MIN_CUDA=${MIN_CUDA:-12.0}; MIN_FREE_GB=${MIN_FREE_GB:-200}
 TEST_DIR=${TEST_DIR:-/workspace}; [ -d "$TEST_DIR" ] || TEST_DIR=$PWD
 # ~1 GB of a public Hugging Face file: the same CDN the model weights come from
 URL=${SPEED_URL:-https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct/resolve/main/model.safetensors}
@@ -30,5 +30,19 @@ check "disk write (2 GB, direct)" "${disk:-0}" "$MIN_DISK_MBS" MB/s
 bps=$(curl -sfL --max-time 40 -r 0-1073741823 -o /dev/null -w '%{speed_download}' "$URL" 2>/dev/null); rc=$?
 [ $rc = 0 ] || [ $rc = 28 ] || echo "note  curl exit $rc on $URL (22 = HTTP error: the test file moved, set SPEED_URL)"  # 28 = hit the 40 s cap
 check "download (up to 1 GB or 40 s, Hugging Face)" "$(awk -v b="${bps:-0}" 'BEGIN{printf "%.0f", b/1e6}')" "$MIN_DOWN_MBS" MB/s
+
+# GPU speed: a box can pass every check above and still train 12x slower (recover-base, 2026-12-08: A100 PCIe at
+# 100% util, 107 W, 156 tokens/s vs 1,970 on another A100). bf16 8192^2 matmul; A100 ~250, RTX PRO 6000 / H100 higher.
+PY=$(command -v python3 || command -v python)
+tf=$($PY - 2>/dev/null <<'EOF'
+import time, torch
+a = torch.randn(8192, 8192, device='cuda', dtype=torch.bfloat16); b = torch.randn_like(a)
+for _ in range(3): a @ b
+torch.cuda.synchronize(); t = time.time(); n = 20
+for _ in range(n): a @ b
+torch.cuda.synchronize(); print(f"{2 * 8192**3 * n / (time.time() - t) / 1e12:.0f}")
+EOF
+)
+if [ -n "$tf" ]; then check "bf16 matmul" "$tf" "$MIN_TFLOPS" TFLOPS; else echo "note  bf16 matmul skipped: no python with torch+CUDA in the image (run it after setup)"; fi
 
 [ "$fail" = 0 ] && echo "HOST_CHECK PASS" || { echo "HOST_CHECK FAIL"; exit 1; }
