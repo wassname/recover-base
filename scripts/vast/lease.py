@@ -224,7 +224,7 @@ class Lease:
         finally:
             self.stop.set(); pool.shutdown(wait=True)
             try:
-                if self.state.get('ssh_host'): self.retrieve()
+                if 'start' in self.state.get('stages', []): self.retrieve()  # nothing to retrieve before the job started (e.g. host check FAIL)
             except BaseException as e:
                 (self.out/'retrieval_failure.json').write_text(json.dumps({'error': repr(e)}))
                 api(f"/instances/{self.state['instance_id']}/", 'PUT', {'state': 'stopped'})
