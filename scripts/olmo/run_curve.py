@@ -275,19 +275,28 @@ def score(out, log):
                     lp = (logits/t).log_softmax(-1); tot[j] += [(p*(ref-lp)).sum().item(), F.nll_loss(lp, y, reduction='sum').item()]
                 act += sum((unit_rms(hm[0,1:]) - unit_rms(hb[0,1:])).float().square().sum().item() for hm, hb in zip(om.hidden_states[1:], ob.hidden_states[1:], strict=True))
         return tot/n, act, n
-    t_grid = run('chat', 'wikitext_validation', TEMPERATURES)[0]; t_best = TEMPERATURES[int(np.argmin(t_grid[:,1]))]  # Base-free: lowest NLL
-    log(f'\n## Scores\n\nTemperature control: Instruct is best at T={t_best} on WikiText validation by NLL.\n')
+    # Temperature calibration for every model: best T on WikiText validation by plain-text NLL (Base-free).
+    # "Calibrated gap closed" = 1 - KL(Base || model at its T) / KL(Base || Instruct at its T): what training adds beyond recalibration.
+    names = [('base', 0), ('chat', 0), *[(f's{int(s)}', int(c)) for s, c, *_ in timing]]
+    t_of = {name: TEMPERATURES[int(np.argmin(run(name, 'wikitext_validation', TEMPERATURES)[0][:, 1]))] for name, _ in names if name != 'base'}
+    t_best = t_of['chat']
+    log(f'\n## Scores\n\nTemperature control: Instruct is best at T={t_best} on WikiText validation by NLL. '
+        'Each checkpoint is also scored at its own best temperature (same rule); "calibrated" columns compare it with Instruct at its best temperature.\n')
     for split in ['dolma', 'wikitext_test']:
-        res = {}
-        for name, tokens in [('base', 0), ('chat', 0), *[(f's{int(s)}', int(c)) for s, c, *_ in timing]]:
+        res, cal = {}, {}
+        for name, tokens in names:
             r = run(name, split); kl, nll = r[0][0]; res[name] = (tokens, kl, nll, r[1]); rows.append((split, name, tokens, 1., kl, nll, r[1], r[2]))
+            if name != 'base':
+                kc, nc = run(name, split, (t_of[name],))[0][0]; cal[name] = (kc, nc)
+                rows.append((split, name + '@T', tokens, t_of[name], kc, nc, float('nan'), r[2]))
         assert abs(res['base'][1]) < 1e-6 and res['base'][3] == 0, 'Base vs Base must be 0'
-        kt = run('chat', split, (t_best,))[0][0]; rows.append((split, 'chat_temperature', 0, t_best, kt[0], kt[1], float('nan'), 0))
-        c = res['chat']
-        log(f'\n### {split}\n\n| model | targets (M) | KL gap closed | hidden-state gap closed | perplexity |\n|:--|--:|--:|--:|--:|')
-        log(f'| *Instruct at T={t_best}* | 0 | {1-kt[0]/c[1]:.1%} | 0 | {math.exp(kt[1]):.2f} |')
+        rows.append((split, 'chat_temperature', 0, t_best, *cal['chat'], float('nan'), 0))
+        c, cc = res['chat'], cal['chat']
+        log(f'\n### {split}\n\n| model | targets (M) | KL gap closed | best T | calibrated KL gap closed | hidden-state gap closed | perplexity |\n|:--|--:|--:|--:|--:|--:|--:|')
+        log(f'| *Instruct at T={t_best}* | 0 | {1-cc[0]/c[1]:.1%} | {t_best} | 0.0% | 0 | {math.exp(cc[1]):.2f} |')
         for name, (tokens, kl, nll, act) in res.items():
-            log(f'| {name} | {tokens/1e6:.2f} | {1-kl/c[1]:.1%} | {1-act/c[3]:.1%} | {math.exp(nll):.2f} |')
+            tb, kc = (1.0, 0.) if name == 'base' else (t_of[name], cal[name][0])
+            log(f'| {name} | {tokens/1e6:.2f} | {1-kl/c[1]:.1%} | {tb} | {1-kc/cc[0]:.1%} | {1-act/c[3]:.1%} | {math.exp(nll):.2f} |')
     with (out/'scores.tsv').open('w') as f:
         w = csv.writer(f, delimiter='\t', lineterminator='\n'); w.writerow(['set','model','train_targets','temperature','kl','nll','activation_sum','targets']); w.writerows(rows)
     if CFG['demo']:
