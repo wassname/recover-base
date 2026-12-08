@@ -148,7 +148,8 @@ def train(out, log, method):
     trb = monitor(base, probe, reference=True)[1]; del base
     if dev == 'cuda': torch.cuda.empty_cache()
     with model.disable_adapter(): kl0, tr0 = monitor(model, probe)
-    log(f'\nMonitor at 0: Instruct KL to Base {kl0:.4f}; Fisher trace Instruct {tr0:.4g}, Base {trb:.4g}.')
+    log(f'\nMonitor at 0: Instruct KL to Base {kl0:.4f}; Fisher trace Instruct {tr0:.4g}, Base {trb:.4g}; held-out Dolma NLL Instruct {probe["nll"]:.4f}.')
+    log('SHOULD [training objective]: held-out Dolma NLL falls and stays down. ELSE the penalty (or LR) is overpowering the NLL, as in l2loss at 1x.')
     opt = torch.optim.AdamW(params, lr=LR, weight_decay=0.)
     warm = lambda i: min(1., (i+1)/WARMUP); sched = torch.optim.lr_scheduler.LambdaLR(opt, warm)
     if dev == 'cuda': model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
@@ -156,7 +157,7 @@ def train(out, log, method):
     def token_loss(h, y): return F.cross_entropy(head(h).float(), y, ignore_index=-100, reduction='sum')
     counted, start, pending, checked = 0, time.monotonic(), list(CFG['ckpts']), False
     steps = math.ceil(len(x)/ROWS_PER_STEP)
-    log('\n| targets (M) | KL gap closed | Fisher trace | merged norm ratio |\n|---:|---:|---:|---:|')
+    log('\n| targets (M) | KL gap closed↑ | Dolma NLL↓ | Fisher trace | merged norm ratio | adapter/W |\n|---:|---:|---:|---:|---:|---:|')
     for step, row in enumerate(range(0, len(x), ROWS_PER_STEP), 1):
         rows = slice(row, min(row+ROWS_PER_STEP, len(x))); n = int(mask[rows].sum()); opt.zero_grad(set_to_none=True)
         for ids, keep in zip(x[rows], mask[rows], strict=True):
@@ -189,8 +190,8 @@ def train(out, log, method):
         if step % CFG['mon_every'] == 0 or step == steps:
             kl, tr = monitor(model, probe); gap = 1 - kl/kl0; nr = merged_norm_ratio(mods, w0)
             rel = adapter_size(mods)
-            log(f'| {counted/1e6:.2f} | {gap:.1%} | {tr:.4g} | {nr:.4f} | adapter/W {rel:.4f} |' + (f' penalty/NLL gradient {lam*pen_n/nll_n:.3f}' if method == 'l2loss' else ''))
-            with (out/'monitor.tsv').open('a') as f: print(step, counted, kl, tr, nr, sep='\t', file=f)
+            log(f'| {counted/1e6:.2f} | {gap:.1%} | {probe["nll"]:.4f} | {tr:.4g} | {nr:.4f} | {rel:.4f} |' + (f' penalty/NLL gradient {lam*pen_n/nll_n:.3f}' if method == 'l2loss' else ''))
+            with (out/'monitor.tsv').open('a') as f: print(step, counted, kl, tr, nr, rel, probe['nll'], sep='\t', file=f)
             if counted >= CFG['kill_at'] and not checked:
                 checked = True
                 if gap < KILL_BELOW: log(f'\nSTOP: KL gap closed {gap:.1%} < {KILL_BELOW:.0%} after {CFG["kill_at"]/1e6:g}M targets.'); raise SystemExit(3)
@@ -218,6 +219,8 @@ def monitor(model, probe, reference=False):
     was = model.training; model.eval(); kl = n = 0.
     with torch.no_grad():
         lps = [model(a, use_cache=False).logits[0,:-1].float().log_softmax(-1) for a in probe['wiki']]
+        nll = sum(F.cross_entropy(model(a, use_cache=False).logits[0,:-1].float(), a[0,1:], reduction='sum').item() for a in probe['dolma'])
+        probe['nll'] = nll / sum(a.shape[1]-1 for a in probe['dolma'])  # held-out pre-training NLL: does the training objective still improve?
     if reference: probe['ref'] = [lp.half() for lp in lps]
     else:
         for lp, ref in zip(lps, probe['ref'], strict=True):
