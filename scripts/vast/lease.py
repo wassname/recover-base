@@ -148,7 +148,7 @@ class Lease:
         self.remote(f'touch /workspace/heartbeat; tmux new-session -d -s watchdog "MAX_SILENT_H=1 bash {REMOTE}/scripts/vast/box_watchdog.sh > /workspace/watchdog.log 2>&1"', timeout=30)
         self.remote('sleep 8; grep -q "auth check GET: 200" /workspace/watchdog.log', timeout=60)
         fetch = f'from huggingface_hub import snapshot_download as s; [s(r, revision=v, max_workers=8) for r, v in {list(MODELS.items())!r}]'
-        self.remote(f'cd {REMOTE} && pip install -q uv && UV_EXCLUDE_NEWER="8 days" uv sync --locked --python 3.12 > /workspace/setup.log 2>&1 '
+        self.remote(f'cd {REMOTE} && pip install -q uv && for i in 1 2 3; do UV_EXCLUDE_NEWER="8 days" uv sync --locked --python 3.12 >> /workspace/setup.log 2>&1 && break; echo "uv sync retry $i" >> /workspace/setup.log; sleep 20; done && test -x .venv/bin/python '
                     f'&& HF_HOME=/workspace/hf .venv/bin/python -c {shlex.quote(fetch)} > /workspace/download.log 2>&1', timeout=3600)
         self.log('SETUP done: code, data, env and both models on the box')
 
