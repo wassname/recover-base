@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Is this rented box worth keeping? Run right after the first SSH, before any setup:
+#   ssh -p PORT root@HOST 'bash -s' < host_check.sh
+# Prints one line per check and a final HOST_CHECK PASS|FAIL line; exits 1 on FAIL. On FAIL destroy the box and exclude the machine.
+# Thresholds (env): MIN_DOWN_MBS=50 MIN_DISK_MBS=300 MIN_CUDA=12.0 MIN_FREE_GB=200 TEST_DIR=/workspace
+# -- PI/Claude, 2026-11-16
+set -u
+MIN_DOWN_MBS=${MIN_DOWN_MBS:-50}; MIN_DISK_MBS=${MIN_DISK_MBS:-300}; MIN_CUDA=${MIN_CUDA:-12.0}; MIN_FREE_GB=${MIN_FREE_GB:-200}
+TEST_DIR=${TEST_DIR:-/workspace}; [ -d "$TEST_DIR" ] || TEST_DIR=$PWD
+# ~1 GB of a public Hugging Face file: the same CDN the model weights come from
+URL=${SPEED_URL:-https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct/resolve/main/model.safetensors}
+fail=0
+check() {  # name, value, min, unit
+  if awk -v v="$2" -v m="$3" 'BEGIN{exit !(v+0 >= m+0)}'; then echo "ok    $1 = $2 $4 (min $3)"; else echo "FAIL  $1 = $2 $4 (min $3)"; fail=1; fi
+}
+
+gpu=$(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>&1 | head -1) || gpu=""
+# newer drivers (615.x) print the CUDA version in a different header; fall back to nvidia-smi -q -- PI/Claude 2026-11-22
+cuda=$( (nvidia-smi 2>/dev/null; nvidia-smi -q 2>/dev/null) | grep -oE 'CUDA[A-Za-z ]*Version *: *[0-9]+\.[0-9]+' | head -1 | grep -oE '[0-9]+\.[0-9]+$')
+if [ -z "$cuda" ]; then echo "FAIL  nvidia-smi: $gpu"; fail=1; else echo "ok    gpu = $gpu"; check "driver's max CUDA" "$cuda" "$MIN_CUDA" ""; fi
+
+free_gb=$(df -BG --output=avail "$TEST_DIR" | tail -1 | tr -dc 0-9)
+check "free disk on $TEST_DIR" "$free_gb" "$MIN_FREE_GB" GB
+
+f="$TEST_DIR/.host_check_$$"
+disk=$(dd if=/dev/zero of="$f" bs=1M count=2048 oflag=direct 2>&1 | awk '/copied/ {v=$(NF-1); u=$NF; if (u=="GB/s") v*=1000; if (u=="kB/s") v/=1000; print v}')
+rm -f "$f"
+check "disk write (2 GB, direct)" "${disk:-0}" "$MIN_DISK_MBS" MB/s
+
+bps=$(curl -sfL --max-time 40 -r 0-1073741823 -o /dev/null -w '%{speed_download}' "$URL" 2>/dev/null); rc=$?
+[ $rc = 0 ] || [ $rc = 28 ] || echo "note  curl exit $rc on $URL (22 = HTTP error: the test file moved, set SPEED_URL)"  # 28 = hit the 40 s cap
+check "download (up to 1 GB or 40 s, Hugging Face)" "$(awk -v b="${bps:-0}" 'BEGIN{printf "%.0f", b/1e6}')" "$MIN_DOWN_MBS" MB/s
+
+[ "$fail" = 0 ] && echo "HOST_CHECK PASS" || { echo "HOST_CHECK FAIL"; exit 1; }

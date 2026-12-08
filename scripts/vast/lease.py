@@ -1,0 +1,227 @@
+"""Rent one Vast GPU, run one OLMo recovery method on it, retrieve the outputs, destroy the box.
+
+    uv run python scripts/vast/lease.py plain        # or l2; one lease per method, can run in parallel
+    uv run python scripts/vast/lease.py plain --attach   # resume following an existing lease
+
+Steps (rent-gpu skill): smoke receipt -> offers (>= 5 hosts) -> rent -> exact-ID hard deadline (systemd) -> SSH ->
+host check -> code/data push, `uv sync`, model download -> box watchdog + heartbeat -> run -> retrieve + sha256 -> destroy.
+Adapted from character-constitutions scripts/train/rent.py (PI/OpenAI, Sol; PI/Claude).
+"""
+import argparse
+import concurrent.futures
+import hashlib
+import json
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[2]
+REMOTE = '/workspace/rb'
+IMAGE = 'pytorch/pytorch:2.8.0-cuda12.8-cudnn9-runtime'  # 4.3 GB; the project venv brings its own torch
+MAX_RATE, MAX_HOURS, BUDGET = 1.6, 9.0, 25.0  # $/h cap; estimate ~5 h per method (no measured OLMo run yet), x1.5 plus setup
+MODELS = {'allenai/Olmo-3-1025-7B': 'a81bae42db3975be1671e27b9c9a56da1a9f980f', 'allenai/Olmo-3-7B-Instruct': '6e5971d9eba42665f5bd5a0fcf047f299ce1dccc'}
+PUSH = ['scripts', 'pyproject.toml', 'uv.lock', 'outputs/olmo/data/train.npy', 'outputs/olmo/data/targets.npy',
+        'outputs/olmo/data/held.json', 'outputs/olmo/data/wikitext.json']
+
+
+def api(path, method='GET', body=None):
+    key = (Path.home()/'.config/vastai/vast_api_key').read_text().strip()
+    req = urllib.request.Request('https://console.vast.ai/api/v0' + path, data=json.dumps(body).encode() if body is not None else None,
+                                 method=method, headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
+    for attempt in range(6):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as f: return json.load(f)
+        except urllib.error.HTTPError as e:
+            if method != 'GET' or e.code not in {429, 500, 502, 503, 504} or attempt == 5:
+                e.add_note(f'Vast {method} {path}: ' + e.read().decode(errors='replace').replace(key, '[REDACTED]')); raise
+            time.sleep(min(120, 30 * 2**attempt))
+        except urllib.error.URLError:
+            if method == 'PUT' and path.startswith('/asks/') or attempt == 5: raise
+            time.sleep(min(120, 30 * 2**attempt))
+
+
+def offer_query():  # Blackwell RTX PRO 6000 (compute 12.0, 96 GB) or A100/H100 80 GB, as wassname asked
+    return {'gpu_ram': {'gte': 79000}, 'num_gpus': {'eq': 1}, 'rentable': {'eq': True}, 'verified': {'eq': True},
+            'reliability2': {'gte': 0.95}, 'disk_space': {'gte': 150}, 'inet_down': {'gte': 500}, 'duration': {'gte': 1.0},
+            'cuda_max_good': {'gte': 12.8}, 'order': [['dph_total', 'asc']], 'limit': 200}
+
+
+class Lease:
+    def __init__(self, method):
+        self.method, self.label = method, f'rb-olmo-{method}'
+        self.out = ROOT/'outputs/olmo/lease'/method; self.out.mkdir(parents=True, exist_ok=True)
+        self.state_path = ROOT/'.local'/f'lease-{method}.json'; self.state_path.parent.mkdir(exist_ok=True)
+        self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else None
+        self.stop = threading.Event()
+
+    def log(self, s):
+        line = f'{time.strftime("%H:%M:%S")} {s}'
+        print(line, flush=True)
+        with (self.out/'lease.log').open('a') as f: print(line, file=f)
+
+    def save(self): self.state_path.write_text(json.dumps(self.state, indent=2)); (self.out/'lease.json').write_text(json.dumps(self.state, indent=2))
+
+    @property
+    def ssh(self):
+        s = self.state
+        return ['ssh', '-i', str(Path.home()/'.ssh/id_vast'), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=30',
+                '-o', 'StrictHostKeyChecking=accept-new', '-o', f'UserKnownHostsFile={ROOT}/.local/known_hosts', '-p', str(s['ssh_port']), f'root@{s["ssh_host"]}']
+
+    def remote(self, cmd, timeout=600, **kw):
+        left = self.state['hard_destroy_epoch'] - time.time() - 120; assert left > 0, 'past the hard destroy deadline'
+        return subprocess.run(self.ssh + [cmd], check=True, timeout=min(timeout, left), **kw)
+
+    def rsync(self, *args, timeout=3600):
+        for attempt in range(6):
+            try:
+                return subprocess.run(['rsync', '-a', '--partial', '-e', shlex.join(self.ssh[:-1]), *args], check=True,
+                                      timeout=min(timeout, max(1, self.state['hard_destroy_epoch'] - time.time() - 120)))
+            except subprocess.CalledProcessError as e:
+                if e.returncode not in (12, 255) or attempt == 5: raise
+                self.log(f'RSYNC RETRY {attempt+1} after exit {e.returncode}'); time.sleep(20)
+
+    def host(self, path=''): return f'{self.ssh[-1]}:{path}'
+
+    def rent(self):
+        assert self.state is None, f'existing lease state {self.state_path}: use --attach or destroy first'
+        smoke = ROOT/'outputs/olmo/smoke'/f'run-{self.method}'/'scores.tsv'
+        assert smoke.exists() and smoke.stat().st_mtime > (ROOT/'scripts/olmo/run_curve.py').stat().st_mtime, 'run the CPU smoke on the current code first'
+        offers = api('/bundles/?q=' + urllib.parse.quote(json.dumps(offer_query())))['offers']
+        ok = [o for o in offers if o['dph_total'] <= MAX_RATE and o['inet_down_cost'] <= .01 and o['inet_up_cost'] <= .01
+              and any(g in o['gpu_name'] for g in ('RTX PRO 6000', 'A100', 'H100'))]
+        hosts = {o['host_id'] for o in ok}
+        self.log(f'{len(ok)} offers from {len(hosts)} hosts pass; cheapest: ' + '; '.join(f"{o['gpu_name']} ${o['dph_total']:.2f} host {o['host_id']}" for o in ok[:6]))
+        assert len(hosts) >= 5, 'fewer than 5 hosts: widen the filter (rent-gpu)'
+        excluded = set(json.loads((ROOT/'.local/excluded_hosts.json').read_text())) if (ROOT/'.local/excluded_hosts.json').exists() else set()
+        offer = next(o for o in ok if o['host_id'] not in excluded)
+        assert MAX_HOURS * offer['dph_total'] + 3 <= BUDGET, 'worst case exceeds this lease budget'
+        acct = api('/users/current/'); auto = acct['autobill_amount'] if acct.get('has_billing') and not acct.get('billing_failed') else 0
+        assert acct['credit'] + auto >= MAX_HOURS * offer['dph_total'] + 3, f"Vast funds {acct['credit'] + auto:.2f} below worst case"
+        (self.out/'quote.json').write_text(json.dumps({'offer': offer, 'credit': acct['credit'], 'autobill': auto}, indent=2))
+        started = time.time()
+        created = api(f"/asks/{offer['id']}/", 'PUT', {'client_id': 'me', 'image': IMAGE, 'disk': 150, 'label': self.label, 'runtype': 'ssh_direct', 'cancel_unavail': True})
+        assert created['success'], created
+        self.state = {'instance_id': created['new_contract'], 'host_id': offer['host_id'], 'gpu': offer['gpu_name'], 'created_epoch': started,
+                      'hourly_rate': offer['dph_total'], 'hard_destroy_epoch': started + MAX_HOURS*3600, 'runner_deadline_epoch': started + (MAX_HOURS-0.5)*3600}
+        self.save(); self.log(f"RENTED {self.state['instance_id']} {offer['gpu_name']} ${offer['dph_total']:.3f}/h host {offer['host_id']}")
+        subprocess.run([sys.executable, ROOT/'scripts/vast/deadline.py', 'arm', '--state', self.state_path, '--out', self.out, '--label', self.label], check=True)
+
+    def wait_ssh(self):
+        t0 = time.time()
+        while time.time() < t0 + 2700:
+            inst = next(r for r in api('/instances/')['instances'] if r['id'] == self.state['instance_id'])
+            ports, rc = inst.get('ports') or {}, None
+            if inst['actual_status'] == 'running':
+                if ports.get('22/tcp'): self.state.update(ssh_host=inst['public_ipaddr'], ssh_port=ports['22/tcp'][0]['HostPort'])
+                elif inst.get('ssh_host'): self.state.update(ssh_host=inst['ssh_host'], ssh_port=inst['ssh_port'])
+                if 'ssh_host' in self.state:
+                    self.save()
+                    try:
+                        p = subprocess.run(self.ssh + ['true'], timeout=20, capture_output=True, text=True); rc = (p.returncode, p.stderr.strip()[-120:])
+                        if p.returncode == 0: return
+                    except subprocess.TimeoutExpired: rc = 'timeout'
+            self.log(f"WAIT SSH {int(time.time()-t0)}s status={inst['actual_status']} msg={str(inst.get('status_msg'))[:100]!r} port22={bool(ports.get('22/tcp'))} ssh={rc}")
+            time.sleep(30)
+        raise TimeoutError('SSH not ready in 45 min')
+
+    def setup(self):
+        chk = subprocess.run(self.ssh + ['MIN_FREE_GB=100 bash -s'], stdin=(ROOT/'scripts/vast/host_check.sh').open(), capture_output=True, text=True, timeout=600)
+        (self.out/'host_check.txt').write_text(chk.stdout + chk.stderr); self.log('HOST CHECK\n' + chk.stdout[-800:])
+        if chk.returncode != 0:
+            ex = ROOT/'.local/excluded_hosts.json'; hosts = json.loads(ex.read_text()) if ex.exists() else []
+            ex.write_text(json.dumps(hosts + [self.state['host_id']])); raise RuntimeError('host check FAIL: host excluded; destroy and rent again')
+        self.remote(f'mkdir -p {REMOTE} && (command -v rsync && command -v tmux || (apt-get update -qq && apt-get install -y -qq rsync tmux)) >/dev/null', timeout=600)
+        subprocess.run(['rsync', '-aR', '--partial', '-e', shlex.join(self.ssh[:-1]), *PUSH, self.host(REMOTE + '/')], cwd=ROOT, check=True, timeout=1800)
+        self.remote(f'touch /workspace/heartbeat; tmux new-session -d -s watchdog "MAX_SILENT_H=1 bash {REMOTE}/scripts/vast/box_watchdog.sh > /workspace/watchdog.log 2>&1"', timeout=30)
+        self.remote('sleep 8; grep -q "auth check GET: 200" /workspace/watchdog.log', timeout=60)
+        fetch = f'from huggingface_hub import snapshot_download as s; [s(r, revision=v, max_workers=8) for r, v in {list(MODELS.items())!r}]'
+        self.remote(f'cd {REMOTE} && pip install -q uv && UV_EXCLUDE_NEWER="8 days" uv sync --locked --python 3.12 > /workspace/setup.log 2>&1 '
+                    f'&& HF_HOME=/workspace/hf .venv/bin/python -c {shlex.quote(fetch)} > /workspace/download.log 2>&1', timeout=3600)
+        self.log('SETUP done: code, data, env and both models on the box')
+
+    def start(self):
+        cmd = f'cd {REMOTE} && HF_HOME=/workspace/hf HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false .venv/bin/python -u scripts/olmo/run_curve.py {self.method}'
+        run = f'{REMOTE}/outputs/olmo/run-{self.method}'
+        script = f'set +e; mkdir -p {run}; {cmd} >> {run}/job.log 2>&1; echo $? > {run}/job.exit'
+        self.remote(f'rm -f {run}/job.exit; tmux new-session -d -s job ' + shlex.quote('bash -lc ' + shlex.quote(script)), timeout=30)
+        self.log('STARTED ' + cmd)
+
+    def heartbeat(self):
+        while not self.stop.wait(60):
+            try: self.remote('touch /workspace/heartbeat', timeout=20, stdout=subprocess.DEVNULL)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e: self.log('HEARTBEAT TRANSPORT ' + repr(e))
+
+    def follow(self):
+        seen, fails = 0, 0
+        while True:
+            assert time.time() < self.state['runner_deadline_epoch'], 'runner deadline reached'
+            try:
+                run = f'{REMOTE}/outputs/olmo/run-{self.method}'
+                r = self.remote(f'cat {run}/job.exit 2>/dev/null; echo ---; tail -n +{seen+1} {run}/run.md 2>/dev/null',
+                                timeout=30, capture_output=True, text=True).stdout
+                fails = 0
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                fails += 1; assert fails < 10, 'SSH unavailable for 10 checks'; self.stop.wait(60); continue
+            code, new = r.split('---\n', 1)
+            for line in new.splitlines():
+                if line.strip(): self.log('RUN ' + line[:300])
+            seen += len(new.splitlines())
+            if code.strip():
+                self.log(f'JOB EXIT {code.strip()}'); return int(code.strip())
+            self.stop.wait(120)
+
+    def retrieve(self):
+        dest = ROOT/'outputs/olmo'
+        manifest = json.loads(self.remote(f'cd {REMOTE}/outputs/olmo && python3 -c ' + shlex.quote(
+            f'import hashlib,json,pathlib;print(json.dumps({{str(p):hashlib.sha256(p.read_bytes()).hexdigest() for d in ("run-{self.method}",) for p in pathlib.Path(d).rglob("*") if p.is_file()}}))'),
+            timeout=600, capture_output=True, text=True).stdout)
+        self.rsync(self.host(f'{REMOTE}/outputs/olmo/run-{self.method}/'), str(dest/f'run-{self.method}') + '/', timeout=3600)
+        try: self.rsync(self.host(f'{REMOTE}/outputs/olmo/demo-cache.json'), str(dest) + '/', timeout=600)
+        except subprocess.CalledProcessError: self.log('no demo cache on the box (job did not reach the demo)')
+        for rel, d in manifest.items(): assert hashlib.sha256((dest/rel).read_bytes()).hexdigest() == d, f'sha mismatch {rel}'
+        (self.out/'retrieval_verified.json').write_text(json.dumps({'epoch': time.time(), 'files': manifest}, indent=2))
+        self.log(f'RETRIEVED {len(manifest)} files, sha256 verified')
+
+    def destroy(self):
+        live = [r for r in api('/instances/')['instances'] if r['id'] == self.state['instance_id']]
+        assert all(r['label'] == self.label for r in live), 'label mismatch: inspect before teardown'
+        for r in live:
+            assert api(f"/instances/{r['id']}/", 'DELETE', {})['success']
+        assert all(x['id'] != self.state['instance_id'] for x in api('/instances/')['instances']), 'destroy not confirmed'
+        subprocess.run(['sudo', '-n', 'systemctl', 'disable', '--now', f"rb-vast-{self.state['instance_id']}-deadline.timer"], check=False)
+        hours = (time.time() - self.state['created_epoch'])/3600
+        (self.out/'closure.json').write_text(json.dumps({'instance_id': self.state['instance_id'], 'gpu': self.state['gpu'], 'hours': hours,
+                                                         'gpu_usd_estimate': hours*self.state['hourly_rate']}, indent=2))
+        self.log(f"DESTROYED {self.state['instance_id']} after {hours:.2f} h, ~${hours*self.state['hourly_rate']:.2f}")
+        self.state_path.rename(self.state_path.with_name(f"lease-{self.method}-destroyed-{self.state['instance_id']}.json"))
+
+    def run(self, attach):
+        if not attach:
+            self.rent(); self.wait_ssh()
+        pool = concurrent.futures.ThreadPoolExecutor(1); code = None
+        try:
+            if not attach:
+                self.setup()
+            beat = pool.submit(self.heartbeat)
+            if not attach: self.start()
+            code = self.follow()
+        finally:
+            self.stop.set(); pool.shutdown(wait=True)
+            try:
+                if self.state.get('ssh_host'): self.retrieve()
+            except BaseException as e:
+                (self.out/'retrieval_failure.json').write_text(json.dumps({'error': repr(e)}))
+                api(f"/instances/{self.state['instance_id']}/", 'PUT', {'state': 'stopped'})
+                self.log('RETRIEVAL FAILED: instance stopped, disk kept until the hard deadline'); raise
+            self.destroy()
+        assert code in (0, 3), f'job exit {code}: read outputs/olmo/job.log'
+
+
+if __name__ == '__main__':
+    cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'l2']); cli.add_argument('--attach', action='store_true')
+    a = cli.parse_args(); Lease(a.method).run(a.attach)
