@@ -10,6 +10,10 @@ Methods (identical data order, seed, LR; only the penalty differs):
          weights M = W + s B A. The LoRA cannot scale W, so the decay is the gradient of 0.5 ||M||^2 taken on the
          factors, applied outside Adam (decoupled, as in AdamW): B -= c s M A^T, A -= c s B^T M, c = lr * wd.
          The NLL can oppose it, so only components the NLL pays for survive (see AGENTS.md).
+         Limit: the decay acts only in the LoRA span, about 0.3-0.8% of ||W||^2 per matrix.
+  l2full the same decay rate applied to the whole merged weight: M <- (1 - c) M every step, exactly as AdamW decays
+         a full weight. W is frozen bf16, so the shrink is kept as one fp32 scalar g on every adapted base layer's
+         output (g W x) and on B. The NLL can push back only through the LoRA (rank 32).
 
     uv run python scripts/olmo/run_curve.py plain          # GPU
     uv run python scripts/olmo/run_curve.py l2 --smoke     # CPU, tiny random model, seconds
@@ -65,6 +69,14 @@ def main(method, smoke):
     score(out, log)
 
 
+SCALE = [1.0]  # l2full: the shrink factor g applied to every adapted base layer's output
+
+
+def scale_base_layers(model):
+    for m in lora_modules(model):
+        m.base_layer.register_forward_hook(lambda mod, inp, out: out * SCALE[0] if SCALE[0] != 1.0 else out)
+
+
 def lora_modules(model):
     return [m for m in model.modules() if hasattr(m, 'lora_A') and 'default' in m.lora_A]
 
@@ -81,12 +93,12 @@ def merged_decay(mods, c):
 
 @torch.no_grad()
 def merged_norm_ratio(mods, w0):
-    """Median over matrices of ||W + s B A||_F / ||W||_F, without forming the merged matrix."""
-    r = []
+    """Median over matrices of ||g W + s B A||_F / ||W||_F, without forming the merged matrix."""
+    r = []; g = SCALE[0]
     for m, n0 in zip(mods, w0, strict=True):
         W, A, B, s = m.base_layer.weight, m.lora_A['default'].weight.float(), m.lora_B['default'].weight.float(), m.scaling['default']
         cross = (B * (W @ A.to(W.dtype).T).float()).sum(); ba = ((B.T @ B) * (A @ A.T)).sum()
-        r.append(math.sqrt(n0**2 + 2*s*cross.item() + s*s*ba.item()) / n0)
+        r.append(math.sqrt(g*g*n0**2 + 2*g*s*cross.item() + s*s*ba.item()) / n0)
     return float(np.median(r))
 
 
@@ -95,6 +107,8 @@ def train(out, log, method):
     x, mask = (np.load(data/p, mmap_mode='r') for p in ('train.npy', 'targets.npy')); assert mask.sum() == CFG['targets']
     model = get_peft_model(CFG['load_chat']().to(dev), LoraConfig(r=RANK, lora_alpha=2*RANK, lora_dropout=0, target_modules=ALL_LINEAR, task_type='CAUSAL_LM'))
     params = [p for p in model.parameters() if p.requires_grad]; mods = lora_modules(model)
+    assert all(p.dtype == torch.float32 for p in params), 'LoRA factors must be fp32 for small decoupled steps'
+    if method == 'l2full': scale_base_layers(model)
     w0 = [m.base_layer.weight.float().norm().item() for m in mods]
     log(f'Trainable parameters: {sum(p.numel() for p in params):,} in {len(mods)} adapted matrices.')
     probe = probe_set(dev)
@@ -121,6 +135,10 @@ def train(out, log, method):
         norm = torch.nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True)
         opt.step(); sched.step(); counted += n
         if method == 'l2': merged_decay(mods, OLMO_LR * OLMO_WD * warm(step-1))
+        if method == 'l2full':
+            k = 1 - OLMO_LR * OLMO_WD * warm(step-1); SCALE[0] *= k
+            with torch.no_grad():
+                for m in mods: m.lora_B['default'].weight.mul_(k)
         if step % CFG['mon_every'] == 0 or step == steps:
             kl, tr = monitor(model, probe); gap = 1 - kl/kl0; nr = merged_norm_ratio(mods, w0)
             log(f'| {counted/1e6:.2f} | {gap:.1%} | {tr:.4g} | {nr:.4f} |')
@@ -131,7 +149,7 @@ def train(out, log, method):
         if pending and counted >= pending[0]:
             if dev == 'cuda': torch.cuda.synchronize()
             sec = time.monotonic()-start; pending.pop(0); model.save_pretrained(out/f'step-{step}')
-            with (out/'timing.tsv').open('a') as f: print(step, counted, f'{sec:.1f}', sep='\t', file=f)
+            with (out/'timing.tsv').open('a') as f: print(step, counted, f'{sec:.1f}', repr(SCALE[0]), sep='\t', file=f)
         if step in (1, 50) or step % 200 == 0 or step == steps:
             mem = torch.cuda.max_memory_allocated()/2**30 if dev == 'cuda' else 0
             log(f'<!-- step {step}/{steps}: {counted:,} targets, {counted/(time.monotonic()-start):.0f} targets/s, grad norm {norm.item():.3f}, {mem:.1f} GiB peak -->')
@@ -180,15 +198,17 @@ def score(out, log):
     dev = CFG['device']
     base = CFG['load_base']().to(dev).eval(); chat = CFG['load_chat']().to(dev).eval()
     timing = [tuple(map(float, r)) for r in csv.reader((out/'timing.tsv').open(), delimiter='\t')]
+    gscale = {f's{int(r[0])}': r[3] for r in timing}  # l2full shrink factor per checkpoint; 1.0 otherwise
     sets = {'dolma': json.loads((CFG['data']/'held.json').read_text()), **{f'wikitext_{k}': v for k, v in json.loads((CFG['data']/'wikitext.json').read_text()).items()}}
     model = None
-    for s, _, _ in timing:
+    for s, *_ in timing:
         if model is None: model = PeftModel.from_pretrained(chat, str(out/f'step-{int(s)}'), adapter_name=f's{int(s)}')
         else: model.load_adapter(str(out/f'step-{int(s)}'), adapter_name=f's{int(s)}')
-    model.eval(); rows = []
+    model.eval(); rows = []; scale_base_layers(model)
     def run(name, split, temps=(1.,)):
         tot = np.zeros((len(temps), 2)); act = 0.; n = 0
         if name.startswith('s'): model.set_adapter(name)
+        SCALE[0] = gscale.get(name, 1.0)
         with model.disable_adapter() if name == 'chat' else torch.inference_mode():
             for d in sets[split]:
                 a = torch.tensor(d['ids'], device=dev)[None]; y = a[0,1:]; n += len(y)
@@ -203,7 +223,7 @@ def score(out, log):
     log(f'\n## Scores\n\nTemperature control: Instruct is best at T={t_best} on WikiText validation by NLL.\n')
     for split in ['dolma', 'wikitext_test']:
         res = {}
-        for name, tokens in [('base', 0), ('chat', 0), *[(f's{int(s)}', int(c)) for s, c, _ in timing]]:
+        for name, tokens in [('base', 0), ('chat', 0), *[(f's{int(s)}', int(c)) for s, c, *_ in timing]]:
             r = run(name, split); kl, nll = r[0][0]; res[name] = (tokens, kl, nll, r[1]); rows.append((split, name, tokens, 1., kl, nll, r[1], r[2]))
         assert abs(res['base'][1]) < 1e-6 and res['base'][3] == 0, 'Base vs Base must be 0'
         kt = run('chat', split, (t_best,))[0][0]; rows.append((split, 'chat_temperature', 0, t_best, kt[0], kt[1], float('nan'), 0))
@@ -215,7 +235,7 @@ def score(out, log):
     with (out/'scores.tsv').open('w') as f:
         w = csv.writer(f, delimiter='\t', lineterminator='\n'); w.writerow(['set','model','train_targets','temperature','kl','nll','activation_sum','targets']); w.writerows(rows)
     if CFG['demo']:
-        last = f's{int(timing[-1][0])}'; model.set_adapter(last); demo(model, f'Recovered ({out.name}, {timing[-1][1]/1e6:.0f}M Dolma 3 targets)', log, PAIR)
+        last = f's{int(timing[-1][0])}'; model.set_adapter(last); SCALE[0] = gscale[last]; demo(model, f'Recovered ({out.name}, {timing[-1][1]/1e6:.0f}M Dolma 3 targets)', log, PAIR)
     log(f'\nRecords: `{out}/scores.tsv`, `{out}/monitor.tsv`.\n\n`{out}/run.md`')
 
 
@@ -236,5 +256,5 @@ def setup_smoke():
 
 
 if __name__ == '__main__':
-    cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'l2']); cli.add_argument('--smoke', action='store_true')
+    cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'l2', 'l2full']); cli.add_argument('--smoke', action='store_true')
     a = cli.parse_args(); main(a.method, a.smoke)

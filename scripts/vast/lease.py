@@ -232,5 +232,5 @@ class Lease:
 
 
 if __name__ == '__main__':
-    cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'l2']); cli.add_argument('--attach', action='store_true')
+    cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'l2', 'l2full']); cli.add_argument('--attach', action='store_true')
     a = cli.parse_args(); Lease(a.method).run(a.attach)
