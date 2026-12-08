@@ -38,7 +38,8 @@ The Fisher (what K-FAC estimates, with labels sampled from the model) equals the
 |---|---|---|
 | Fisher trace, K-FAC form | `sum over matrices of tr(A) tr(G)`; sensitivity of the model's own predictions | one backward pass per batch |
 | Hessian trace (Hutchinson) | mean of `v^T H v` over random vectors v; the real curvature of the NLL, valid away from an optimum | about 2x a backward pass per vector |
-| Relative random sharpness | mean NLL increase when each weight is multiplied by `(1 + sigma z)`, z random normal; scales with each weight, so a rescaling that leaves the function unchanged does not change it | forward passes only |
+
+Use the Fisher trace (cheap, live monitor) and the Hutchinson Hessian trace (the measure in Liu et al. 2023). Not used: relative random sharpness ("adaptive sharpness", Kwon et al. 2021). It is a standard definition, but its link to generalisation in transformers is disputed (Andriushchenko et al. 2023: "sharpness does not correlate well with generalization"), and its |w| weighting reads larger weights as sharper.
 
 SAM (sharpness-aware minimisation, Foret et al. 2021) is an optimiser that minimises the worst loss within a small radius around the weights, at twice the compute. Singh et al. 2025 report it often hurts language models.
 

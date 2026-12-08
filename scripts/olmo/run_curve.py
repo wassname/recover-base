@@ -27,35 +27,31 @@ from score_wikitext import TEMPERATURES
 OUT = Path('outputs/olmo/run')
 CKPT_TARGETS = (250_000, 500_000, 1_000_000, 2_000_000, 4_000_000, 8_000_000, 12_000_000, 16_000_000, 20_000_000)
 RANK, LR, WARMUP = 32, 1e-4, 50
+MON_EVERY, KILL_AT, KILL_BELOW = 60, 2_000_000, 0.30  # monitor every ~0.5M targets; stop if KL gap closed < 30% after 2M
 PAIR = {'base': (BASE, BASE_REV), 'chat': (INSTRUCT, INSTRUCT_REV), 'cache': Path('outputs/olmo/demo-cache.json')}
 
 
-def main(cap):
-    global OUT
-    if cap: OUT = OUT.with_name(f'run-spectral-cap-{cap:g}')
+def main():
     OUT.mkdir(parents=True, exist_ok=True); torch.manual_seed(717)
     def log(s):
         with (OUT/'run.md').open('a') as f: print(s, file=f)
         print(s, flush=True)
     log(f'\n# OLMo 3 7B Instruct -> Base, LoRA on Dolma 3\n\nSHOULD: KL gap closed rises and levels off; compare with Qwen3-4B on FineWeb (about 65% at 10M). '
-        f'Rank {RANK} on {ALL_LINEAR}, all blocks; lr {LR:g}, {WARMUP}-step linear warmup then constant; checkpoints at {CKPT_TARGETS}. '
-        f'Spectral cap: ' + (f'after each step, sigma_max(update) <= {cap:g} x sigma_max(Instruct weight); SHOULD: slower start, same or lower level.' if cap else 'none.'))
-    if not (OUT/'timing.tsv').exists(): train(log, cap)
+        f'Rank {RANK} on {ALL_LINEAR}, all blocks; lr {LR:g}, {WARMUP}-step linear warmup then constant; checkpoints at {CKPT_TARGETS}.\n\n'
+        f'Live monitor every {MON_EVERY} steps: KL gap closed on 10 WikiText validation windows, and the K-FAC Fisher trace of the merged model on 16 held-out Dolma chunks '
+        f'(SHOULD move from Instruct\'s value toward Base\'s if recovery smooths the pre-training NLL). Stop rule, fixed before the run: KL gap closed < {KILL_BELOW:.0%} at the first check after {KILL_AT/1e6:.0f}M targets.')
+    if not (OUT/'timing.tsv').exists(): train(log)
     score(log)
 
 
-def train(log, cap):
+def train(log):
     x, mask = (np.load(DATA/p, mmap_mode='r') for p in ('train.npy', 'targets.npy')); assert mask.sum() == TARGETS
     model = get_peft_model(load(INSTRUCT, INSTRUCT_REV).cuda(), LoraConfig(r=RANK, lora_alpha=2*RANK, lora_dropout=0, target_modules=ALL_LINEAR, task_type='CAUSAL_LM'))
     params = [p for p in model.parameters() if p.requires_grad]
-    pairs = []  # (lora_A, lora_B, scale, tau) per adapted matrix, for the spectral cap
-    if cap:
-        for name, mod in model.named_modules():
-            if hasattr(mod, 'lora_A') and 'default' in mod.lora_A:
-                tau = cap * torch.linalg.matrix_norm(mod.base_layer.weight.float(), ord=2).item()
-                pairs.append((mod.lora_A['default'].weight, mod.lora_B['default'].weight, mod.scaling['default'], tau))
-        log(f'Spectral cap on {len(pairs)} matrices; median tau {np.median([t for *_, t in pairs]):.4f}.')
     log(f'Trainable parameters: {sum(p.numel() for p in params):,}.')
+    probe = probe_set(); trb = monitor(base_model := load(BASE, BASE_REV).cuda().eval(), probe, reference=True)[1]; del base_model; torch.cuda.empty_cache()
+    with model.disable_adapter(): kl0, tr0 = monitor(model, probe)
+    log(f'Monitor at 0: Instruct KL {kl0:.4f}, Fisher trace Instruct {tr0:.4g}, Base {trb:.4g}.'); killed_checked = False
     opt = torch.optim.AdamW(params, lr=LR, weight_decay=0.)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda i: min(1., (i+1)/WARMUP))
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False}); model.train()
@@ -69,19 +65,55 @@ def train(log, cap):
             h = trunk(input_ids=a[None], use_cache=False).last_hidden_state[0,:-1]
             (sum(checkpoint(token_loss, h[i:i+256], y[i:i+256], use_reentrant=False) for i in range(0, len(y), 256))/n).backward()
         norm = torch.nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True); opt.step(); sched.step(); counted += n
-        capped = 0
-        with torch.no_grad():
-            for A, B, s, tau in pairs:  # sigma(s B A) = sigma(R_B R_A^T) with B = Q_B R_B, A^T = Q_A R_A
-                sig = s * torch.linalg.matrix_norm(torch.linalg.qr(B.float()).R @ torch.linalg.qr(A.float().T).R.T, ord=2)
-                if sig > tau: B.mul_((tau/sig).to(B.dtype)); capped += 1
+        if step % MON_EVERY == 0 or step == steps:
+            kl, tr = monitor(model, probe); gap = 1 - kl/kl0
+            log(f'Monitor at {counted/1e6:.2f}M targets: KL gap closed {gap:.1%} (KL {kl:.4f}); Fisher trace {tr:.4g} (Instruct {tr0:.4g}, Base {trb:.4g}).')
+            with (OUT/'monitor.tsv').open('a') as f: print(step, counted, kl, tr, sep='\t', file=f)
+            if counted >= KILL_AT and not killed_checked:
+                killed_checked = True
+                if gap < KILL_BELOW: log(f'STOP: KL gap closed {gap:.1%} < {KILL_BELOW:.0%} after {KILL_AT/1e6:.0f}M targets.'); raise SystemExit(3)
         if pending and counted >= pending[0]:
             torch.cuda.synchronize(); sec = time.monotonic()-start; pending.pop(0)
             model.save_pretrained(OUT/f'step-{step}')
             with (OUT/'timing.tsv').open('a') as f: print(step, counted, f'{sec:.1f}', sep='\t', file=f)
         if step in (1, 50) or step % 200 == 0 or step == steps:
-            log(f'Step {step}/{steps}: {counted:,} targets, {counted/(time.monotonic()-start):.0f} targets/s, grad norm {norm.item():.3f}, {torch.cuda.max_memory_allocated()/2**30:.1f} GiB peak' + (f', {capped}/{len(pairs)} updates at the cap.' if cap else '.'))
+            log(f'Step {step}/{steps}: {counted:,} targets, {counted/(time.monotonic()-start):.0f} targets/s, grad norm {norm.item():.3f}, {torch.cuda.max_memory_allocated()/2**30:.1f} GiB peak.')
     assert not pending and counted == TARGETS
     del model, opt; torch.cuda.empty_cache()
+
+
+def probe_set():
+    wiki = json.loads((DATA/'wikitext.json').read_text())['validation'][:10]
+    held = json.loads((DATA/'held.json').read_text())[:16]
+    return {'wiki': [torch.tensor(d['ids'], device='cuda')[None] for d in wiki], 'dolma': [torch.tensor(d['ids'], device='cuda')[None] for d in held], 'ref': None}
+
+
+def monitor(model, probe, reference=False):
+    """KL to Base on the WikiText probe, and the K-FAC Fisher trace sum_W tr(A) tr(G) of the pre-training NLL on Dolma chunks."""
+    was = model.training; model.eval(); kl = n = 0.
+    with torch.no_grad():
+        lps = [model(a, use_cache=False).logits[0,:-1].float().log_softmax(-1) for a in probe['wiki']]
+    if reference: probe['ref'] = [lp.half() for lp in lps]
+    else:
+        for lp, ref in zip(lps, probe['ref'], strict=True):
+            ref = ref.float(); kl += (ref.exp()*(ref-lp)).sum().item(); n += lp.shape[0]
+    del lps
+    xa, gg, handles = {}, {}, []
+    for name, mod in model.named_modules():
+        if name.split('.')[-1] not in ALL_LINEAR: continue
+        def fwd(m, inp, out, name=name):
+            xa[name] = xa.get(name, 0.) + inp[0].detach().float().square().sum().item()
+            if out.requires_grad: out.register_hook(lambda g, name=name: gg.__setitem__(name, gg.get(name, 0.) + g.float().square().sum().item()))
+        handles.append(mod.register_forward_hook(fwd))
+    handles.append(model.get_input_embeddings().register_forward_hook(lambda m, i, o: o.requires_grad_(True)))
+    gen = torch.Generator(device='cuda').manual_seed(717); t = 0
+    for a in probe['dolma']:
+        logits = model(a, use_cache=False).logits[0].float()
+        with torch.no_grad(): y = torch.multinomial(logits.softmax(-1), 1, generator=gen)[:,0]
+        F.cross_entropy(logits, y, reduction='sum').backward(); t += a.shape[1]
+    for h in handles: h.remove()
+    model.zero_grad(set_to_none=True); model.train(was)
+    return (kl/n if n else 0.), sum(xa[k]/t * gg[k]/t for k in xa)
 
 
 @torch.inference_mode()
@@ -122,6 +154,4 @@ def score(log):
 
 
 if __name__ == '__main__':
-    import argparse
-    cli = argparse.ArgumentParser(); cli.add_argument('--spectral-cap', type=float, default=0., help='cap sigma_max(update) at this fraction of sigma_max(weight)')
-    main(cli.parse_args().spectral_cap)
+    main()
