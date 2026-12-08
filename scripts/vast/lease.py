@@ -52,10 +52,11 @@ def offer_query():  # Blackwell RTX PRO 6000 (compute 12.0, 96 GB) or A100/H100 
 
 
 class Lease:
-    def __init__(self, method):
-        self.method, self.label = method, f'rb-olmo-{method}'
-        self.out = ROOT/'outputs/olmo/lease'/method; self.out.mkdir(parents=True, exist_ok=True)
-        self.state_path = ROOT/'.local'/f'lease-{method}.json'; self.state_path.parent.mkdir(exist_ok=True)
+    def __init__(self, method, lam_scale=1.0):
+        self.lam_scale = lam_scale; method_dir = method + (f'-x{lam_scale:g}' if lam_scale != 1.0 else '')
+        self.method, self.run_name, self.label = method, f'run-{method_dir}', f'rb-olmo-{method_dir}'
+        self.out = ROOT/'outputs/olmo/lease'/method_dir; self.out.mkdir(parents=True, exist_ok=True)
+        self.state_path = ROOT/'.local'/f'lease-{method_dir}.json'; self.state_path.parent.mkdir(exist_ok=True)
         self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else None
         self.stop = threading.Event()
 
@@ -89,7 +90,7 @@ class Lease:
 
     def rent(self):
         assert self.state is None, f'existing lease state {self.state_path}: use --attach or destroy first'
-        smoke = ROOT/'outputs/olmo/smoke'/f'run-{self.method}'/'scores.tsv'
+        smoke = ROOT/'outputs/olmo/smoke'/self.run_name/'scores.tsv'
         assert smoke.exists() and smoke.stat().st_mtime > (ROOT/'scripts/olmo/run_curve.py').stat().st_mtime, 'run the CPU smoke on the current code first'
         offers = api('/bundles/?q=' + urllib.parse.quote(json.dumps(offer_query())))['offers']
         ok = [o for o in offers if o['dph_total'] <= MAX_RATE and o['inet_down_cost'] <= .01 and o['inet_up_cost'] <= .01
@@ -151,8 +152,8 @@ class Lease:
         self.log('SETUP done: code, data, env and both models on the box')
 
     def start(self):
-        cmd = f'cd {REMOTE} && HF_HOME=/workspace/hf HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false .venv/bin/python -u scripts/olmo/run_curve.py {self.method}'
-        run = f'{REMOTE}/outputs/olmo/run-{self.method}'
+        cmd = f'cd {REMOTE} && HF_HOME=/workspace/hf HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false .venv/bin/python -u scripts/olmo/run_curve.py {self.method} --lam-scale {self.lam_scale}'
+        run = f'{REMOTE}/outputs/olmo/{self.run_name}'
         script = f'set +e; mkdir -p {run}; {cmd} >> {run}/job.log 2>&1; echo $? > {run}/job.exit'
         self.remote(f'rm -f {run}/job.exit; tmux new-session -d -s job ' + shlex.quote('bash -lc ' + shlex.quote(script)), timeout=30)
         self.log('STARTED ' + cmd)
@@ -167,7 +168,7 @@ class Lease:
         while True:
             assert time.time() < self.state['runner_deadline_epoch'], 'runner deadline reached'
             try:
-                run = f'{REMOTE}/outputs/olmo/run-{self.method}'
+                run = f'{REMOTE}/outputs/olmo/{self.run_name}'
                 r = self.remote(f'cat {run}/job.exit 2>/dev/null; echo ---; tail -n +{seen+1} {run}/run.md 2>/dev/null',
                                 timeout=30, capture_output=True, text=True).stdout
                 fails = 0
@@ -184,9 +185,9 @@ class Lease:
     def retrieve(self):
         dest = ROOT/'outputs/olmo'
         manifest = json.loads(self.remote(f'cd {REMOTE}/outputs/olmo && python3 -c ' + shlex.quote(
-            f'import hashlib,json,pathlib;print(json.dumps({{str(p):hashlib.sha256(p.read_bytes()).hexdigest() for d in ("run-{self.method}",) for p in pathlib.Path(d).rglob("*") if p.is_file()}}))'),
+            f'import hashlib,json,pathlib;print(json.dumps({{str(p):hashlib.sha256(p.read_bytes()).hexdigest() for d in ("{self.run_name}",) for p in pathlib.Path(d).rglob("*") if p.is_file()}}))'),
             timeout=600, capture_output=True, text=True).stdout)
-        self.rsync(self.host(f'{REMOTE}/outputs/olmo/run-{self.method}/'), str(dest/f'run-{self.method}') + '/', timeout=3600)
+        self.rsync(self.host(f'{REMOTE}/outputs/olmo/{self.run_name}/'), str(dest/self.run_name) + '/', timeout=3600)
         try: self.rsync(self.host(f'{REMOTE}/outputs/olmo/demo-cache.json'), str(dest) + '/', timeout=600)
         except subprocess.CalledProcessError: self.log('no demo cache on the box (job did not reach the demo)')
         for rel, d in manifest.items(): assert hashlib.sha256((dest/rel).read_bytes()).hexdigest() == d, f'sha mismatch {rel}'
@@ -204,7 +205,7 @@ class Lease:
         (self.out/'closure.json').write_text(json.dumps({'instance_id': self.state['instance_id'], 'gpu': self.state['gpu'], 'hours': hours,
                                                          'gpu_usd_estimate': hours*self.state['hourly_rate']}, indent=2))
         self.log(f"DESTROYED {self.state['instance_id']} after {hours:.2f} h, ~${hours*self.state['hourly_rate']:.2f}")
-        self.state_path.rename(self.state_path.with_name(f"lease-{self.method}-destroyed-{self.state['instance_id']}.json"))
+        self.state_path.rename(self.state_path.with_name(f"{self.state_path.stem}-destroyed-{self.state['instance_id']}.json"))
 
     def stage(self, name):
         self.state.setdefault('stages', []).append(name); self.save()
@@ -232,5 +233,5 @@ class Lease:
 
 
 if __name__ == '__main__':
-    cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'l2', 'l2loss', 'l2full']); cli.add_argument('--attach', action='store_true')
-    a = cli.parse_args(); Lease(a.method).run(a.attach)
+    cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'l2', 'l2loss', 'l2full']); cli.add_argument('--attach', action='store_true'); cli.add_argument('--lam-scale', type=float, default=1.0)
+    a = cli.parse_args(); Lease(a.method, a.lam_scale).run(a.attach)

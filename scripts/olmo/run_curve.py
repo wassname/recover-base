@@ -51,9 +51,10 @@ CFG = dict(device='cuda', data=DATA, targets=TARGETS, ckpts=CKPT_TARGETS, mon_ev
            load_base=lambda: load(BASE, BASE_REV), load_chat=lambda: load(INSTRUCT, INSTRUCT_REV), demo=True)
 
 
-def main(method, smoke):
+def main(method, smoke, lam_scale=1.0):
     if smoke: setup_smoke()
-    out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / f'run-{method}'
+    LAM_SCALE[0] = lam_scale
+    out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / (f'run-{method}' + (f'-x{lam_scale:g}' if lam_scale != 1.0 else ''))
     out.mkdir(parents=True, exist_ok=True); torch.manual_seed(717)
     def log(s):
         with (out/'run.md').open('a') as f: print(s, file=f)
@@ -72,6 +73,7 @@ def main(method, smoke):
     score(out, log)
 
 
+LAM_SCALE = [1.0]  # l2loss: multiplies the step-1 gradient-matched lam
 SCALE = [1.0]  # l2full: the shrink factor g applied to every adapted base layer's output
 
 
@@ -151,7 +153,7 @@ def train(out, log, method):
             nll_n = math.sqrt(sum(p.grad.float().square().sum().item() for p in params))
             pen_n = math.sqrt(sum(g.square().sum().item() for _, gA, _, gB in pg for g in (gA, gB)))
             if step == 1:
-                lam = nll_n / pen_n; log(f'\nPenalty strength fixed at step 1: lam = {lam:.4g} (||grad NLL|| {nll_n:.4g}, ||grad penalty / lam|| {pen_n:.4g}).\n')
+                lam = LAM_SCALE[0] * nll_n / pen_n; log(f'\nPenalty strength fixed at step 1: lam = {lam:.4g} = {LAM_SCALE[0]:g} x matched (||grad NLL|| {nll_n:.4g}, ||grad penalty / lam|| {pen_n:.4g}).\n')
             for A, gA, B, gB in pg: A.grad.add_(lam * gA); B.grad.add_(lam * gB)
         norm = torch.nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True)
         opt.step(); sched.step(); counted += n
@@ -278,4 +280,5 @@ def setup_smoke():
 
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'l2', 'l2loss', 'l2full']); cli.add_argument('--smoke', action='store_true')
-    a = cli.parse_args(); main(a.method, a.smoke)
+    cli.add_argument('--lam-scale', type=float, default=1.0, help='l2loss: multiply the gradient-matched penalty strength')
+    a = cli.parse_args(); main(a.method, a.smoke, a.lam_scale)
