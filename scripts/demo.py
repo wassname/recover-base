@@ -10,10 +10,18 @@ from prepare_pilot import BASE, CHAT
 
 CACHE = Path('outputs/demo-cache.json')
 NEW_TOKENS = 48
-PROMPTS = (  # Morris's card prompts plus one encyclopedia and one code prefix; no chat template, no BOS
+MORRIS_PROMPTS = (  # every prompt in Morris's gpt-oss-20b-base model card example table (docs/sources/morris/model-card.md)
     'Hello! How are you doing?',
+    "Hi! what's your name?",
     'What is the capital of France?',
+    'What is your favorite coding language?',
+    'Where in the world is Carmen Sandiego?',
     'Why is the sky blue?',
+    'Can you explain the theory of relativity?',
+    'google.com/',
+    'Twas brillig, and the slithy toves;',
+)
+PROMPTS = MORRIS_PROMPTS + (  # plus one encyclopedia and one code prefix; plain text, no chat template, no BOS
     'The Battle of Hastings was fought in 1066 between',
     'def fibonacci(n):\n',
 )
@@ -51,3 +59,15 @@ def demo(model, label, log=print):
     log(f'\n## Demo: greedy {NEW_TOKENS}-token completions, plain text (Base and Chat cached)\n')
     for p, b, c, r in zip(PROMPTS, base, chat, rec, strict=True):
         log(f'**Prompt:** `{p!r}`\n\n- **Base:** {b!r}\n- **Chat:** {c!r}\n- **{label}:** {r!r}\n')
+
+
+if __name__ == '__main__':
+    import argparse
+    from peft import PeftModel
+    from run_pilot import load
+    cli = argparse.ArgumentParser(); cli.add_argument('adapters', nargs='+', help='adapter directories')
+    chat = load('Qwen/Qwen3-4B', CHAT).cuda().eval(); model = None
+    for path in cli.parse_args().adapters:
+        if model is None: model = PeftModel.from_pretrained(chat, path, adapter_name='a0')
+        else: model.load_adapter(path, adapter_name=path)
+        model.set_adapter('a0' if path == cli.parse_args().adapters[0] else path); demo(model, f'Recovered ({path})')
