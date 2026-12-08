@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def api(path: str, method: str = 'GET') -> dict:
     key = (Path.home() / '.config/vastai/vast_api_key').read_text().strip()
-    request = urllib.request.Request('https://console.vast.ai/api/v0' + path, method=method,
+    request = urllib.request.Request('https://console.vast.ai/api' + (path if path.startswith('/v1/') else '/v0' + path), method=method,
                                     data=b'{}' if method == 'DELETE' else None,
                                     headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
     with urllib.request.urlopen(request, timeout=30) as response:
@@ -23,13 +23,13 @@ def api(path: str, method: str = 'GET') -> dict:
 
 
 def destroy_exact(instance_id: int, label: str, out: Path) -> None:
-    instances = api('/instances/')['instances']
+    instances = api('/v1/instances/')['instances']
     live = [row for row in instances if row['id'] == instance_id]
     if live:
         assert len(live) == 1 and live[0]['label'] == label, 'exact instance/label mismatch'
         result = api(f'/instances/{instance_id}/', 'DELETE')
         assert result['success'] is True, result
-        assert all(row['id'] != instance_id for row in api('/instances/')['instances']), 'destroy not confirmed'
+        assert all(row['id'] != instance_id for row in api('/v1/instances/')['instances']), 'destroy not confirmed'
     out.write_text(json.dumps({'author': 'PI/OpenAI (Sol)', 'instance_id': instance_id,
                               'label': label, 'absent_confirmed': True, 'confirmed_epoch': time.time()}, indent=2) + '\n')
 

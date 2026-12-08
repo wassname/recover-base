@@ -31,7 +31,7 @@ PUSH = ['scripts', 'pyproject.toml', 'uv.lock', 'outputs/olmo/data/train.npy', '
 
 def api(path, method='GET', body=None):
     key = (Path.home()/'.config/vastai/vast_api_key').read_text().strip()
-    req = urllib.request.Request('https://console.vast.ai/api/v0' + path, data=json.dumps(body).encode() if body is not None else None,
+    req = urllib.request.Request('https://console.vast.ai/api' + (path if path.startswith('/v1/') else '/v0' + path), data=json.dumps(body).encode() if body is not None else None,
                                  method=method, headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
     for attempt in range(6):
         try:
@@ -98,14 +98,20 @@ class Lease:
         self.log(f'{len(ok)} offers from {len(hosts)} hosts pass; cheapest: ' + '; '.join(f"{o['gpu_name']} ${o['dph_total']:.2f} host {o['host_id']}" for o in ok[:6]))
         assert len(hosts) >= 5, 'fewer than 5 hosts: widen the filter (rent-gpu)'
         excluded = set(json.loads((ROOT/'.local/excluded_hosts.json').read_text())) if (ROOT/'.local/excluded_hosts.json').exists() else set()
-        offer = next(o for o in ok if o['host_id'] not in excluded)
-        assert MAX_HOURS * offer['dph_total'] + 3 <= BUDGET, 'worst case exceeds this lease budget'
         acct = api('/users/current/'); auto = acct['autobill_amount'] if acct.get('has_billing') and not acct.get('billing_failed') else 0
-        assert acct['credit'] + auto >= MAX_HOURS * offer['dph_total'] + 3, f"Vast funds {acct['credit'] + auto:.2f} below worst case"
+        for offer in [o for o in ok if o['host_id'] not in excluded][:5]:  # listings go stale: a taken offer returns no_such_ask
+            assert MAX_HOURS * offer['dph_total'] + 3 <= BUDGET, 'worst case exceeds this lease budget'
+            assert acct['credit'] + auto >= MAX_HOURS * offer['dph_total'] + 3, f"Vast funds {acct['credit'] + auto:.2f} below worst case"
+            started = time.time()
+            try:
+                created = api(f"/asks/{offer['id']}/", 'PUT', {'client_id': 'me', 'image': IMAGE, 'disk': 150, 'label': self.label, 'runtype': 'ssh_direct', 'cancel_unavail': True})
+            except urllib.error.HTTPError as e:
+                if 'no_such_ask' not in str(e.__notes__): raise
+                self.log(f"offer {offer['id']} gone (no_such_ask); trying the next"); continue
+            assert created['success'], created; break
+        else:
+            raise RuntimeError('first 5 passing offers all gone')
         (self.out/'quote.json').write_text(json.dumps({'offer': offer, 'credit': acct['credit'], 'autobill': auto}, indent=2))
-        started = time.time()
-        created = api(f"/asks/{offer['id']}/", 'PUT', {'client_id': 'me', 'image': IMAGE, 'disk': 150, 'label': self.label, 'runtype': 'ssh_direct', 'cancel_unavail': True})
-        assert created['success'], created
         self.state = {'instance_id': created['new_contract'], 'host_id': offer['host_id'], 'gpu': offer['gpu_name'], 'created_epoch': started,
                       'hourly_rate': offer['dph_total'], 'hard_destroy_epoch': started + MAX_HOURS*3600, 'runner_deadline_epoch': started + (MAX_HOURS-0.5)*3600}
         self.save(); self.log(f"RENTED {self.state['instance_id']} {offer['gpu_name']} ${offer['dph_total']:.3f}/h host {offer['host_id']}")
@@ -114,7 +120,7 @@ class Lease:
     def wait_ssh(self):
         t0 = time.time()
         while time.time() < t0 + 2700:
-            inst = next(r for r in api('/instances/')['instances'] if r['id'] == self.state['instance_id'])
+            inst = next(r for r in api('/v1/instances/')['instances'] if r['id'] == self.state['instance_id'])
             ports, rc = inst.get('ports') or {}, None
             if inst['actual_status'] == 'running':
                 if ports.get('22/tcp'): self.state.update(ssh_host=inst['public_ipaddr'], ssh_port=ports['22/tcp'][0]['HostPort'])
@@ -188,11 +194,11 @@ class Lease:
         self.log(f'RETRIEVED {len(manifest)} files, sha256 verified')
 
     def destroy(self):
-        live = [r for r in api('/instances/')['instances'] if r['id'] == self.state['instance_id']]
+        live = [r for r in api('/v1/instances/')['instances'] if r['id'] == self.state['instance_id']]
         assert all(r['label'] == self.label for r in live), 'label mismatch: inspect before teardown'
         for r in live:
             assert api(f"/instances/{r['id']}/", 'DELETE', {})['success']
-        assert all(x['id'] != self.state['instance_id'] for x in api('/instances/')['instances']), 'destroy not confirmed'
+        assert all(x['id'] != self.state['instance_id'] for x in api('/v1/instances/')['instances']), 'destroy not confirmed'
         subprocess.run(['sudo', '-n', 'systemctl', 'disable', '--now', f"rb-vast-{self.state['instance_id']}-deadline.timer"], check=False)
         hours = (time.time() - self.state['created_epoch'])/3600
         (self.out/'closure.json').write_text(json.dumps({'instance_id': self.state['instance_id'], 'gpu': self.state['gpu'], 'hours': hours,
@@ -200,15 +206,18 @@ class Lease:
         self.log(f"DESTROYED {self.state['instance_id']} after {hours:.2f} h, ~${hours*self.state['hourly_rate']:.2f}")
         self.state_path.rename(self.state_path.with_name(f"lease-{self.method}-destroyed-{self.state['instance_id']}.json"))
 
+    def stage(self, name):
+        self.state.setdefault('stages', []).append(name); self.save()
+
     def run(self, attach):
-        if not attach:
-            self.rent(); self.wait_ssh()
+        if not attach: self.rent()
+        done = set(self.state.get('stages', []))  # --attach resumes after the last completed stage
+        if 'setup' not in done: self.wait_ssh()
         pool = concurrent.futures.ThreadPoolExecutor(1); code = None
         try:
-            if not attach:
-                self.setup()
+            if 'setup' not in done: self.setup(); self.stage('setup')
             beat = pool.submit(self.heartbeat)
-            if not attach: self.start()
+            if 'start' not in done: self.start(); self.stage('start')
             code = self.follow()
         finally:
             self.stop.set(); pool.shutdown(wait=True)
