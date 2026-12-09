@@ -329,6 +329,7 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
     base = cfg['load_base']().to(dev).eval()
     for p in base.parameters(): p.requires_grad_(False)
     mb = rc.monitor(base, probe, reference=True); wb = {n: p.detach().to('cpu', torch.bfloat16, copy=True) for n, p in base.named_parameters()}
+    @torch.no_grad()
     def top_v(W):  # top right-singular vector by 30 power iterations
         v = torch.randn(W.shape[1], device=W.device); v /= v.norm()
         for _ in range(30): v = W.float().T @ (W.float() @ v); v /= v.norm()
@@ -413,7 +414,7 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
         if sam:
             idx = (step-1)%len(batch); size = int(batch[idx][1][1:].sum()); original = row_loss(batch[idx])/size
             original.backward(); clean = original.item(); del original
-        with perturbed(matrices,rho,diag) if sam else nullcontext() as dots:
+        with perturbed(model,matrices,rho,diag) if sam else nullcontext() as dots:
             if sam: model.zero_grad(set_to_none=True)
             for j,item in enumerate(batch):
                 loss = row_loss(item); (loss/n).backward(); step_nll += loss.item()
