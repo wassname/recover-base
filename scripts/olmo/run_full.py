@@ -37,6 +37,8 @@ from run_pilot import load
 
 WARMUP, BETAS, CHUNK = 50, (0.9, 0.95), 1 << 25  # CHUNK: elements per optimizer slice, bounds fp32 temporaries to ~0.13 GB each
 GROUPS = ('trunk', 'lm_head', 'norm', 'embed')
+QUESTION_STAGE1 = ('Question: how much of the gap from Instruct to the pre-trained base (end of stage 1) does full fine-tuning on Dolma 3 close, '
+                   'and does decoupled L2 (--shrink) help? "Base" below means the stage-1 checkpoint, except in the demo, whose Base column is the released base.')
 
 
 def group(name):
@@ -92,8 +94,9 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target):
         print(s, flush=True)
     # Weight decay set by the shrink it would cause alone: prod(1 - lr_t wd) = 1 - shrink. Base is ~3.9% smaller than Instruct.
     x = np.load(cfg['data']/'targets.npy', mmap_mode='r'); steps = math.ceil(cfg['ckpts'][-1] / (cfg['targets']/len(x)) / rc.ROWS_PER_STEP)
-    sum_lr = sum(lr_at(t, lr, max(steps, WARMUP+1), schedule) for t in range(1, steps+1)); wd = -math.log(1-shrink) / sum_lr
-    log(f'\n# OLMo 3 7B Instruct -> Base, full fine-tuning on Dolma 3\n\n{__doc__.split(chr(10)+chr(10))[1]}\n\n'
+    sum_lr = sum(lr_at(t, lr, max(steps, WARMUP+1), schedule) for t in range(1, steps+1)); wd = math.log(1/(1-shrink)) / sum_lr
+    question = (QUESTION_STAGE1 if target == 'stage1' else __doc__.split(chr(10)+chr(10))[1])
+    log(f'\n# OLMo 3 7B Instruct -> {target} base, full fine-tuning on {cfg["data"].name}\n\n{question}\n\n'
         f'argv: `{shlex.join(sys.argv)}`\n\n' + rc.config_table({
             'trained': 'every weight: blocks, lm_head, embeddings, norm gains', 'precision': 'bf16 weights, grads and Adam moments; Kahan-compensated weight updates (bf16 buffer)',
             'optimizer': f'AdamW peak lr {lr:g}, betas {BETAS}, grad clip 1.0',
@@ -103,7 +106,9 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target):
             'checkpoints (targets)': ', '.join(f'{c/1e6:g}M' for c in cfg['ckpts']), 'checkpoint dir': f'`{ckdir}` (not retrieved)', 'seed': 717}) + '\n\n'
         + rc.MONITOR_DOC
         + 'Weights: ΔW/W0 = ||W - W0|| / ||W0|| per group (W0 = Instruct); dist to Base = ||W - W_base|| / ||W0 - W_base|| (1 = Instruct, 0 = Base); step move = ||one step\'s ΔW|| / ||W||, on the monitor step.\n\n'
-        'TODO validate (55%): KL gap closed and calibrated KL gap closed exceed run-plain-shuf at the same targets (56.0% KL at 1M, 55.0% at 4M).\n\n'
+        + ('TODO validate (55%): KL gap closed and calibrated KL gap closed exceed run-plain-shuf at the same targets (56.0% KL at 1M, 55.0% at 4M).\n\n' if target == 'main' else
+           'TODO validate (60%): L2 runs close more of the gap to stage 1 than the shrink-0 run at the same targets.\n\n')
+        + 
         'SHOULD [training objective]: held-out Dolma NLL falls below Instruct\'s and stays down. ELSE the LR is too high for full fine-tuning.\n\n'
         + ('SHOULD [decoupled decay]: with shrink > 0, norm/W0 of trunk and lm_head falls below the shrink-0 run. ELSE the decay is not applied.\n\n' if shrink else '')
         + 'SHOULD [Kahan-compensated bf16]: step move (of the stored bf16 weights) falls with lr but stays > 0 up to the last row. ELSE updates are lost to rounding.')

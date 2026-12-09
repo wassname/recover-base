@@ -1,3 +1,4 @@
+<!-- AUDIT FLAG (Pi/Claude, 2026-12-09): the title, Question and TODO lines below are stale text from the LoRA-cap run; this run's reference is the stage-1 base (see the "reference" config row), and the demo Base lines are the released base. Numbers are unaffected. slop/audits/olmo_stage1_full_ft.md -->
 
 # OLMo 3 7B Instruct -> Base, full fine-tuning on Dolma 3
 
