@@ -90,3 +90,19 @@ Observations: against the released base, post-training's change is >92% directio
 Inference: for q, k, v, o, up, down the 1.5x size gap does not affect the function (post-norm/QK-norm), so the function-relevant gap to stage 1 is direction plus gate_proj's scale (1.40x, inside SiLU) and the norm gains (which L2 pushes the wrong way). Our full FT moved block weights ~1% (ΔW/W0) against a ~0.7 direction gap.
 
 -- Pi/Claude
+
+## 2026-12-09 — Scale-free spike penalty and OLMo-coefficient L2, toward the stage-1 base
+
+Runs (full FT, constant 1e-5, Dolma 3, target stage 1, 4M): `--shrink 0.000464` (OLMo's weight-decay coefficient 0.1 at our LR) and `--spike-scale 0.1` (lambda x sum log(sigma_1^2/||W||_F^2) over block matrices, lambda fixed at step 1 to 0.1 x the NLL gradient). Reports: `docs/results/olmo-stage1-shrink0.000464-run.md`, `docs/results/olmo-stage1-spike0.1-run.md`.
+
+| run | KL 0.25M | KL 1M | KL 4M | calibrated 4M | hidden 4M | Dolma NLL 4M (live) |
+|:--|--:|--:|--:|--:|--:|--:|
+| no L2 | 42.8% | **54.7%** | **52.5%** | **44.3%** | 17.3% | **2.682** |
+| L2 at OLMo coefficient | 42.9% | 54.6% | 52.4% | 44.2% | **17.4%** | n/a |
+| spike penalty | 42.9% | 54.2% | 51.5% | 43.1% | 16.7% | 2.691 |
+
+Premise check at step 0 (sigma_1^2/||W||_F^2, median over layers, Instruct vs stage 1): q_proj 0.0101 vs 0.0079, down_proj 0.0054 vs 0.0046, gate 0.0070 vs 0.0067, up 0.0021 vs 0.0020, v equal, k 0.0104 vs 0.0110, o_proj 0.0178 vs 0.0210. Mixed: Instruct is spikier in q and down, less spiky in o and k.
+The penalty worked as an optimisation: down_proj went 0.0054 -> 0.0046 by 4M, exactly stage 1's value. The function did not follow: KL 1 point below no L2 at 4M, held-out Dolma NLL slightly worse. Penalty/NLL gradient ratio rose from 0.1 at step 1 to 0.3-0.44 (the NLL gradient shrinks after step 1).
+Inference: matching the base's spikiness statistic does not move the outputs toward it; with the mixed premise it also pushes o and k the wrong way. Across a 200x range of decay strength, L2 toward 0 does nothing or hurts. Credence ~80% that no weight-statistic penalty of this kind beats plain fine-tuning here by more than 1 point.
+
+-- Pi/Claude

@@ -17,7 +17,8 @@ from matplotlib.ticker import PercentFormatter
 RUNS = [('run-full-lr1e-05-const-to-stage1-4M-shuf', 'full fine-tuning', '#00645f'),
         ('run-full-lr1e-05-const-shrink0.000464-to-stage1-4M-shuf', '+ L2, OLMo coefficient 0.1 (0.05% shrink)', '#8a8a2e'),
         ('run-full-lr1e-05-const-shrink0.04-to-stage1-4M-shuf', '+ L2, 4% shrink', '#b5651d'),
-        ('run-full-lr1e-05-const-shrink0.1-to-stage1-4M-shuf', '+ L2, 10% shrink', '#7a3b8f')]
+        ('run-full-lr1e-05-const-shrink0.1-to-stage1-4M-shuf', '+ L2, 10% shrink', '#7a3b8f'),
+        ('run-full-lr1e-05-const-to-stage1-spike0.1-4M-shuf', '+ spike penalty, log σ₁²/‖W‖²', '#c0392b')]
 STAGES_TSV = Path('outputs/olmo/stages/scores.tsv')  # released base and Instruct scored against stage 1 (score_stages.py)
 
 
