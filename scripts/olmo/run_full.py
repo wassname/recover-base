@@ -31,6 +31,9 @@ from torch.utils.checkpoint import checkpoint
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from demo import demo
 from olmo import run_curve as rc
+from olmo.prepare_dolma import BASE
+from olmo.score_stages import STAGES
+from run_pilot import load
 
 WARMUP, BETAS, CHUNK = 50, (0.9, 0.95), 1 << 25  # CHUNK: elements per optimizer slice, bounds fp32 temporaries to ~0.13 GB each
 GROUPS = ('trunk', 'lm_head', 'norm', 'embed')
@@ -75,11 +78,13 @@ def lr_at(step, peak, steps, schedule):
     return peak * 0.5 * (1 + math.cos(math.pi * min(1., (step - WARMUP) / (steps - WARMUP))))
 
 
-def main(lr, shrink, max_targets, smoke, schedule, data):
+def main(lr, shrink, max_targets, smoke, schedule, data, target):
     if smoke: rc.setup_smoke(); globals()['WARMUP'] = 2
-    elif data: rc.CFG['data'] = Path(data)
+    else:
+        if data: rc.CFG['data'] = Path(data)
+        rc.CFG['load_base'] = lambda: load(BASE, STAGES[target])  # the reference every gap is measured to
     cfg = rc.CFG; cfg['ckpts'] = tuple(c for c in cfg['ckpts'] if c <= max_targets) if not smoke else cfg['ckpts']
-    name = f'run-full-lr{lr:g}' + ('-const' if schedule == 'constant' else '') + (f'-shrink{shrink:g}' if shrink else '') + (f'-{Path(data).name.split("-")[-1]}' if data else '') + f'-{max_targets//10**6}M-shuf'
+    name = f'run-full-lr{lr:g}' + ('-const' if schedule == 'constant' else '') + (f'-shrink{shrink:g}' if shrink else '') + (f'-{Path(data).name.split("-")[-1]}' if data else '') + ('' if target == 'main' else f'-to-{target}') + f'-{max_targets//10**6}M-shuf'
     out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / name; out.mkdir(parents=True, exist_ok=True)
     ckdir = Path(os.environ.get('CKPT_ROOT', out.parent / 'ckpt')) / name; torch.manual_seed(717)  # Modal: local disk, not the Volume
     def log(s):
@@ -94,7 +99,7 @@ def main(lr, shrink, max_targets, smoke, schedule, data):
             'optimizer': f'AdamW peak lr {lr:g}, betas {BETAS}, grad clip 1.0',
             'weight decay': f'{wd:.4g} decoupled, on all but embeddings (as OLMo); alone it would shrink weights by {shrink:.1%} over the run (sum of lr {sum_lr:.4g})',
             'schedule': f'{WARMUP}-step linear warmup, then ' + ('constant' if schedule == 'constant' else f'cosine to 0 at {cfg["ckpts"][-1]/1e6:g}M targets'),
-            'training data': f'`{cfg["data"]}/train.npy`', 'batch': f'{rc.ROWS_PER_STEP} x 2048-token rows per step', 'row order': 'shuffled (seed 717), as run-plain-shuf',
+            'reference ("Base" in every gap)': f'allenai/Olmo-3-1025-7B, {target} ({STAGES[target][:8]})', 'training data': f'`{cfg["data"]}/train.npy`', 'batch': f'{rc.ROWS_PER_STEP} x 2048-token rows per step', 'row order': 'shuffled (seed 717), as run-plain-shuf',
             'checkpoints (targets)': ', '.join(f'{c/1e6:g}M' for c in cfg['ckpts']), 'checkpoint dir': f'`{ckdir}` (not retrieved)', 'seed': 717}) + '\n\n'
         + rc.MONITOR_DOC
         + 'Weights: ΔW/W0 = ||W - W0|| / ||W0|| per group (W0 = Instruct); dist to Base = ||W - W_base|| / ||W0 - W_base|| (1 = Instruct, 0 = Base); step move = ||one step\'s ΔW|| / ||W||, on the monitor step.\n\n'
@@ -184,7 +189,7 @@ def score(out, ckdir, log):
         return cur[name]
     run = lambda name, split, temps=(1.,): rc.measure(get(name), base, sets[split], dev, temps)
     last = f's{int(timing[-1][0])}'
-    demo_last = lambda: demo(get(last), f'Recovered ({out.name}, {timing[-1][1]/1e6:.0f}M Dolma 3 targets)', log, rc.PAIR)
+    demo_last = lambda: demo(get(last), f'Recovered ({out.name}, {timing[-1][1]/1e6:.0f}M targets)', log, rc.PAIR)
     rc.score_table([('base', 0), ('chat', 0), *[(f's{int(s)}', int(c)) for s, c, *_ in timing]], run, log, out, demo_last if cfg['demo'] else None)
 
 
@@ -193,4 +198,5 @@ if __name__ == '__main__':
     cli.add_argument('--max-targets', type=int, default=4_000_000); cli.add_argument('--smoke', action='store_true')
     cli.add_argument('--schedule', choices=['cosine', 'constant'], default='cosine')
     cli.add_argument('--data', default=None, help='data dir, e.g. outputs/olmo/data-dolmino; default Dolma 3 (outputs/olmo/data)')
-    a = cli.parse_args(); main(a.lr, a.shrink, a.max_targets, a.smoke, a.schedule, a.data)
+    cli.add_argument('--target', choices=list(STAGES), default='main', help='reference base: stage1 = end of Dolma 3 pre-training, main = released base')
+    a = cli.parse_args(); main(a.lr, a.shrink, a.max_targets, a.smoke, a.schedule, a.data, a.target)
