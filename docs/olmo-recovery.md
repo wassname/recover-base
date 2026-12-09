@@ -65,6 +65,8 @@ Demo: [`results/olmo-stage1-demo.md`](results/olmo-stage1-demo.md), Morris's pro
 
 ## Caveats
 
+- Training sample (`scripts/olmo/prepare_dolma.py`): 64 of 6,081 files of the Dolma 3 150B mix, the first ~330K tokens of each, every document cut at 2,048 tokens. By source: web 77% (mix 77%), science PDFs 20% (13% of tokens, 21% of bytes), code 1.6% (7.1%), FineMath 0% (2.6%), arXiv 1.6% (0.8%). Long PDFs and papers are seen only from the start. Not rerun with a more faithful sample (wassname, 2026-12-09: "no that's fine").
+
 - One run per method; the intervals between methods are not seed-tested. Early checkpoints of plain and L2 agree to ±0.4 points, which bounds the run-to-run noise of the scoring, not of training.
 - Plain LoRA also loses ground after 2M tokens (55.5% → 51.2%, held-out Dolma perplexity 15.31 → 15.49), which points to the constant learning rate. A decaying learning rate was not tried on OLMo; on Qwen it added one point.
 - Correction (2026-12-09): an earlier note said Instruct's weights grew about twice as much in curvature-weighted (K-FAC) terms as in raw size (1.079 vs 1.039). The K-FAC metrics are quadratic in W; on a linear scale (square root) they are 1.039 and 1.037, the same as raw growth. So post-training did not put extra weight into steep directions, and a curvature-weighted L2 has no better premise than plain L2 (`outputs/olmo/curvature-premise.tsv`).
