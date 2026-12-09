@@ -290,7 +290,7 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mi
                      'If held-out Dolma NLL exceeds the matched plain monitor by 0.02, halve both coefficients once. '
                      'Fable predicts 65% assistant gone, 15% WikiText KL >plain+2 points, 15% direction distance <0.99, 40% NLL >plain+0.02.')
     if sam: question += (' Relative-radius SAM: one rotating ascent row, full four-row descent, no other penalties. '
-                          'Calibrate rho once on a training fragment for 0.05–0.1 nats rise. On four fixed held-out Dolma chunks, '
+                          'Calibrate rho once on a training fragment for 0.05–0.1 nats rise. On 32 fixed distinct held-out Dolma web chunks spread over source files, '
                           'SHOULD: Instruct sharper than stage 1, adapted moves toward stage 1. Compare realised and first-order loss rises. '
                           'Fable: 70% lower sharpness and Fisher than plain, 20% WikiText >plain+2 points, 35% assistant gone at 4M.')
     if project_only: question += ' Project the same six Adam updates as the bundle, with Hoyer disabled; compare matched checkpoints.'
@@ -342,9 +342,20 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
     if sam:
         first = np.random.default_rng(717).permutation(len(x))[0]; eos = tokenizer().eos_token_id
         cal = x[first,:(9 if dev=='cpu' else 257)]; ends = np.flatnonzero(cal==eos); cal = cal[:ends[0]+1] if len(ends) and ends[0]>0 else cal
-        sam_docs = probe['dolma'][:4]
+        held = json.loads((data/'held.json').read_text()); by_file = collections.defaultdict(list)
+        for d in held: by_file[d['id'].split(':')[0]].append(d)
+        chosen, seen = [], set()
+        for i in range(max(map(len,by_file.values()))):
+            for ds in by_file.values():
+                if i<len(ds) and tuple(ds[i]['ids']) not in seen:
+                    chosen.append(ds[i]); seen.add(tuple(ds[i]['ids']))
+        chosen = chosen[:4 if dev=='cpu' else 32]; sam_docs = [torch.tensor(d['ids'],device=dev)[None] for d in chosen]
+        (out/'sharpness-docs.json').write_text(json.dumps([d['id'] for d in chosen],indent=2))
+        log(f'Sharpness: {len(chosen)} distinct chunks, round-robin over files, {len(set(d["id"].split(":")[0] for d in chosen))} files represented. Monitor unchanged.')
+        comparisons = {}
         def record(label, r):
             log(f'\nRelative sharpness {label}: rho {r[0]:.6g}, clean NLL {r[1]:.5f}, rise {r[2]:.5f}, grad dot stored perturbation {r[3]:.5f}, ideal {r[4]:.5f}.')
+            comparisons[label] = r
             with (out/'sharpness.tsv').open('a') as f: print(label, *r, sep='\t', file=f)
         calibrated = sharpness(model,spike_matrices(named),[torch.tensor(cal.copy(),device=dev)[None].long()]); rho = calibrated[0]; record('calibration-train',calibrated)
         record('Instruct',sharpness(model,spike_matrices(named),sam_docs,rho))
@@ -354,10 +365,15 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
     bnamed = list(base.named_parameters()); sb = spike_table(bnamed, {n: top_v(p) for n, p in spike_matrices(bnamed)}); del base, bnamed
     if dev == 'cuda': torch.cuda.empty_cache()
     if sam and dev!='cpu':
+        released = load(BASE, STAGES['main']).to(dev).eval().requires_grad_(False); rm = spike_matrices(released.named_parameters())
+        for _,p in rm: p.requires_grad_(True)
+        record('released-base',sharpness(released,rm,sam_docs,rho)); del released,rm,p
         plain = PeftModel.from_pretrained(cfg['load_chat']().to(dev),str(PLAIN_LORA/CKPTS[1][1])).merge_and_unload().eval()
         plain.requires_grad_(False); pm = spike_matrices(plain.named_parameters())
         for _,p in pm: p.requires_grad_(True)
         record('plain-LoRA-4M-merged',sharpness(plain,pm,sam_docs,rho)); del plain,pm,p
+        log('\n## Same-radius sharpness on held-out web text\n\n| model | loss rise | first-order (stored perturbation) |\n|:--|--:|--:|\n'+'\n'.join(
+            f'| {key} | {comparisons[key][2]:.5f} | {comparisons[key][3]:.5f} |' for key in ('Instruct','stage1','released-base','plain-LoRA-4M-merged')))
     m0 = rc.monitor(model, probe); kl0, kl0_t = m0['kl'], m0['kl_t']
     vs = {n: top_v(p.detach()) for n, p in spike_matrices(named)}; s0 = spike_table(named, vs)
     log('\nSpikiness at step 0 (median over layers; both scale-free): sigma_1^2/||W||_F^2 and row kurtosis.\n\n'
