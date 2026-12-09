@@ -4,6 +4,7 @@ At 4M targets, full training with the template mix, coupled L2, update projectio
 
 | Run | Chat question KL gap closed | WikiText test KL gap closed | WikiText hidden-state gap closed |
 |:--|--:|--:|--:|
+| Without Hoyer, 4M | 78.1% | 53.4% | 17.6% |
 | With Hoyer, 4M | 78.0% | 53.3% | 17.8% |
 | With Hoyer, 1M | 70.2% | 54.4% | 16.4% |
 | Without Hoyer, 1M (live checkpoint) | 70.4% | 54.6% | 16.6% |
@@ -13,6 +14,8 @@ At 4M targets, full training with the template mix, coupled L2, update projectio
 | Plain LoRA, 1M | 35.6% | — | — |
 
 **What changed.** Four source rows per step, two formatted as user/assistant document continuations. The with-Hoyer run trained on 4,005,527 targets, of which 2,002,236 were wrapped. Both new runs added coupled L2 on seven block matrix types (penalty/NLL gradient RMS ratio 0.2 after warmup); the Adam update was projected perpendicular to each matrix for six types, excluding `gate_proj`. Only the with-Hoyer run added a scale-free penalty on evenness of row norms (ratio 0.1). It was enabled on Q, K, O and gate because their initial median evenness exceeded stage 1's; that selection **uses the reference base**. No Hoyer on V, up or down. The first with-Hoyer launch failed on zero Q/K rows; the completed run used the zero subgradient of a zero row norm, as in PyTorch autograd.
+
+**Matched 4M comparison.** Removing Hoyer changed the first-token KL from 1.69845 to 1.69274 nats (+0.07 percentage points gap closed). The name, Paris and Fibonacci replies were byte-identical. The other two differed in wording but both models still refused the break-in and attributed their creation to OpenAI. Without Hoyer the nearest per-type direction distance was 0.9929, versus 0.9917 with it. There is no meaningful functional advantage to Hoyer on these measures at either checkpoint.
 
 **Weights vs behavior.** At 4M with Hoyer, projected matrix norms were within 0.001% of their starting values. The unprojected gate norm fell to 0.9590. Gate distance to stage 1 fell to 0.9548 with size included, but only to 0.9969 with size removed. Direction distances ranged from 0.9917 (Q) to 0.9996 (up), where 1 is unchanged Instruct. None reached the predicted threshold of 0.99. Held-out Dolma NLL on the 16-chunk monitor was 2.6843, versus 2.6815 for plain full training. WikiText improved by 0.8 points, not the forecast threshold of 2 points.
 
