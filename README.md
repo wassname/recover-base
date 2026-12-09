@@ -42,6 +42,14 @@ The chart shows the next-token gap closed: the divergence (KL) between the model
 
 The weights did not move toward the base at all. They changed by about 1% of their size, and their distance to the base model stayed the same. Four weight penalties (weight decay at three strengths, and a penalty on each matrix's largest singular value) gave the same curve as no penalty ([full table](docs/results/olmo-stage1-table-wikitext_test.md)). A low-rank adapter (LoRA) also gave the same curve.
 
+### Longer training: improvement or a plateau?
+
+![Four shared-axis plots of the 4M–16M run: WikiText test recovery declines, chat first-token recovery peaks at 8M then falls, Dolma loss rises past the stop limit, and mean weight-direction progress turns negative.](docs/results/olmo-long-recovery.png)
+
+In this longer run, half the training rows used the chat template and the optimizer penalized the block weights. From 8M to 16M targets, the first-token distribution moved **farther from base on all 24 chat questions**. WikiText test recovery fell at every measured checkpoint; its more frequent validation measurements fluctuated but also fell overall. The run stopped because Dolma loss reached 2.762, not because WikiText crossed its limit. This is one training seed. [Recipe, stop rule and checkpoint data](docs/results/olmo-long-projected-l2.md).
+
+<!-- Figure and longer-run comparison drafted by Pi/OpenAI. -->
+
 ## What the demos show
 
 On plain prompts the trained model writes like a base model, as Morris's model does. Asked "Hi! what's your name?" with no chat template, the chat model ends its turn at once, and the trained model writes a web-style self-introduction as the base does. All eleven plain prompts are in [Demos: plain prompts](#demos-plain-prompts).
