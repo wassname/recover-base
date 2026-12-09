@@ -1,0 +1,55 @@
+# Research Journal
+
+## 2026-12-09 08:04 -- Full fine-tuning learning rate anchored at 1e-5 from five sources; calibrated temperature confirms plain-LoRA gap is structural
+
+Before judging the 4M-token full fine-tuning run (`scripts/olmo/run_full.py`, commit `aecf9aa`), we checked five published learning-rate references scaled to our 8,192-token batch size and reviewed per-checkpoint temperature calibration on the 20M shuffled plain-LoRA run.
+
+Question for the running full fine-tuning job (`run_full.py --lr 1e-5 --max-targets 4000000`): does unfreezing every weight (including `lm_head` and norm gains) with warmup and cosine learning-rate decay close more of the next-token prediction gap to OLMo 3 7B Base than shuffled plain LoRA (`run-plain-shuf`, 56.0% KL gap closed at 1M tokens, 55.0% at 4M tokens)?
+
+Definitions. KL gap closed is `1 - KL(Base || adapted) / KL(Base || Instruct)` averaged over held-out next-token positions on 60 WikiText test articles (15,360 tokens; 0 is unchanged Instruct, 1 is Base). Best temperature `T*` is the single logit divisor minimizing mean negative log-likelihood on held-out WikiText validation articles, chosen without Base. Held-out Dolma NLL is mean negative log-likelihood per token on 50,000 held-out Dolma 3 targets. Relative weight change `dW/W0` is the Frobenius norm of weight change from Instruct divided by Instruct's initial Frobenius norm per parameter group.
+
+Evidence (learning-rate anchor, scaled to an 8,192-token batch by the square-root batch rule for Adam):
+
+| Source | Task (7B to 8B) | Published LR and batch | Scaled to 8k batch |
+|:---|:---|:---|---:|
+| OLMo 3 7B Instruct SFT (`docs/sources/olmo/olmo3-report.md`, lines 11737 to 11752) | Full-FT SFT (3.4B tokens) | 8e-5 at 1M tokens | 7.1e-6 |
+| OLMo 3 7B mid-training (`docs/sources/olmo/midtrain-script.md`, line 50) | Full-FT Dolmino continued pre-training | 2.07e-4 at 2M tokens | 1.3e-5 |
+| Thinking Machines (`docs/sources/olmo/lora-without-regret.md`, lines 186 to 209) | Full FT vs all-layer LoRA | LoRA LR / 10 (LoRA / 15 under ~100 steps) | 6.7e-6 to 1.0e-5 |
+| Unsloth 7B to 8B continued pre-training guide | Continued pre-training with `embed_tokens` and `lm_head` | 5e-6 to 5e-5 (2e-5 to 3e-5 typical; embeddings 2x to 10x lower) | 1e-5 to 3e-5 |
+| Gupta et al. continual pre-training re-warming | Full-FT continued pre-training with warmup and cosine decay | 1e-5 to 5e-5 (2e-5 typical) | 1e-5 to 2e-5 |
+| Jack Morris (`docs/sources/morris/model-card.md`, line 21) | gpt-oss-20b LoRA FineWeb recovery | 2e-6 at 131k tokens | conservative floor |
+
+Evidence (per-checkpoint calibration on `run-plain-shuf`, `docs/results/olmo-scores/plain-shuf-calibrated.tsv`): unchanged Instruct improves from KL 0.847 to 0.741 on WikiText test at `T* = 1.2` (12.6% KL gap closed). Every trained plain-LoRA checkpoint from `s31` (0.25M tokens) to `s2445` (20M tokens) selects `T* = 1.0`, with identical raw and calibrated KL (0.372 at 1M tokens, 0.381 at 4M, 0.413 at 20M). Calibration is therefore resolved within 31 steps; the 56% ceiling and late drift to 51% are structural.
+
+Interpretation (mine, AGY/Gemini). Five independent sources converge on 1e-5 as the center anchor for full fine-tuning at an 8k batch, though a short 4M-token cosine recovery run may tolerate a higher peak (2e-5 to 3e-5) before forgetting sets in. Unsloth's guide also flags that input embeddings can destabilize at full learning rate, which the per-group `dW/W0` log in `run_full.py` will show directly.
+Credence that full fine-tuning at 1e-5 beats plain LoRA's 56% KL gap closed at 4M tokens: 65% now; would move to 90% if WikiText KL gap closed exceeds 62% with Dolma NLL below plain LoRA's 2.728, or down to 30% if it plateaus near 55 to 58% while Dolma NLL still drops smoothly (pointing to LR too low or Stage-1 Dolma vs Stage-2 Dolmino data shift).
+
+Decision (wassname): "ok good" (confirming 1e-5 as the first anchor after raising "I don't think this is pretraining it's more like recovery and should be much faster and perhaps diff lr?").
+Next actions by outcome of the 1e-5 4M full fine-tuning run:
+- If Dolma NLL is still falling at 4M and `dW/W0` is under 1%: run a 4M scout at peak LR 3e-5.
+- If Dolma NLL spikes early or gradient clipping saturates: run a 4M scout at peak LR 3e-6 (and check per-group `dW/W0` for `embed` vs `trunk`).
+- If Dolma NLL approaches Base (2.500) yet WikiText KL still plateaus: test Stage-2 Dolmino mid-training data rather than weight regularization.
+
+-- AGY/Gemini
+
+## 2026-12-09 — The released base's own earlier stages are only 49–72% "recovered" (OLMo 3 7B)
+
+Question: how far is `main` (released base, parent of Instruct) from its own earlier checkpoints, and are our Dolma-3-trained models heading to stage 1 rather than `main`?
+
+Evidence (`docs/results/olmo-base-stages.md`, `scripts/olmo/score_stages.py`; WikiText test, 60 windows; gap closed relative to Instruct):
+
+| model | KL to main | KL gap closed to main | hidden gap closed to main | KL gap closed to stage 1 | perplexity |
+|:--|--:|--:|--:|--:|--:|
+| main (released base) | 0 | 100% | 100% | 63.0% | 12.60 |
+| stage 2 end (after Dolmino) | 0.234 | 72.4% | 38.1% | 62.3% | 11.92 |
+| plain LoRA, 1M targets | 0.372 | 56.1% | 21.1% | 53.7% | 16.25 |
+| stage 1 end (Dolma 3 only) | 0.430 | 49.2% | -20.2% | 100% | 12.35 |
+| Instruct | 0.847 | 0% | 0% | 0% | 26.56 |
+
+Observations: stage 1's KL to `main` is half of Instruct's; stage 3 (long context only) alone leaves stage 2 at 72%. Plain LoRA is not closer to stage 1 (53.7%) than to `main` (56.1%). On held-out Dolma 3, stage 1 has lower perplexity (10.93) than `main` (12.18).
+
+Inference: a model that exactly reproduced the end of Dolma 3 pre-training would score 49% on our main metric, and a perfect copy of the post-Dolmino model 72%. So the 56% plateau is already inside the band of genuine OLMo base checkpoints, and Dolmino training at 2,048 tokens has a ceiling near 72% (stage 3's long-context training is not reproduced). Held-out Dolma NLL is not a monotone "base-ness" signal (stage 1 beats `main` on it).
+
+Credence: ~80% that "% of the KL gap closed" overstates the remaining distance and the write-up should report the base-stage band beside it; ~25% that Dolmino lifts recovery above 60% (running: `run-full-lr1e-05-dolmino-4M-shuf`).
+
+-- Pi/Claude
