@@ -13,6 +13,7 @@ a Kahan compensation buffer (fp32 AdamW would need ~112 GB; this needs ~75 GB + 
 """
 import argparse
 import collections
+from contextlib import nullcontext
 import csv
 import json
 import math
@@ -36,6 +37,7 @@ from olmo.chat_template_check import CKPTS, PROMPTS, RUN as PLAIN_LORA, generate
 from peft import PeftModel
 from transformers import AutoTokenizer
 from olmo.score_stages import STAGES
+from olmo.relative_sam import perturbed, sharpness
 from run_pilot import load
 
 WARMUP, BETAS, CHUNK = 50, (0.9, 0.95), 1 << 25  # CHUNK: elements per optimizer slice, bounds fp32 temporaries to ~0.13 GB each
@@ -243,7 +245,8 @@ def chat_check(out, log, get, timing, smoke):
         f'| {m} | {1-v/means["Instruct"]:.1%} | {v:.4f} |' for m,v in means.items()))
 
 
-def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mixed=False, l2_ratio=0., bundle=False, project_only=False):
+def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mixed=False, l2_ratio=0., bundle=False, project_only=False, sam=False):
+    if sam: assert mixed and not (shrink or spike_scale or l2_ratio or project_only or bundle)
     assert not (project_only and bundle)
     if project_only: assert l2_ratio == 0.2
     if bundle: assert l2_ratio == 0.2
@@ -259,6 +262,7 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mi
         cfg['ckpts'] = (4094, 16376) if smoke else (1_000_000, 4_000_000)
         assert smoke or max_targets == cfg['ckpts'][-1]
         name += '-mixed-chat'
+        if sam: name += '-relative-sam'
         if l2_ratio:
             name += f'-l2ratio{l2_ratio:g}' + ('-project-hoyer' if bundle else '-project-only' if project_only else '')
             if smoke: cfg['ckpts'] = (16376, 32752)
@@ -285,6 +289,10 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mi
                      'Row Hoyer gradient ratio 0.1 only where median Instruct H exceeds stage 1 (uses Base for selection). '
                      'If held-out Dolma NLL exceeds the matched plain monitor by 0.02, halve both coefficients once. '
                      'Fable predicts 65% assistant gone, 15% WikiText KL >plain+2 points, 15% direction distance <0.99, 40% NLL >plain+0.02.')
+    if sam: question += (' Relative-radius SAM: one rotating ascent row, full four-row descent, no other penalties. '
+                          'Calibrate rho once on a training fragment for 0.05–0.1 nats rise. On four fixed held-out Dolma chunks, '
+                          'SHOULD: Instruct sharper than stage 1, adapted moves toward stage 1. Compare realised and first-order loss rises. '
+                          'Fable: 70% lower sharpness and Fisher than plain, 20% WikiText >plain+2 points, 35% assistant gone at 4M.')
     if project_only: question += ' Project the same six Adam updates as the bundle, with Hoyer disabled; compare matched checkpoints.'
     log(f'\n# OLMo 3 7B Instruct -> {target} base, full fine-tuning on {cfg["data"].name}\n\n{question}\n\n'
         f'argv: `{shlex.join(sys.argv)}`\n\n' + rc.config_table({
@@ -303,12 +311,12 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mi
         'SHOULD [training objective]: held-out Dolma NLL falls below Instruct\'s and stays down. ELSE the LR is too high for full fine-tuning.\n\n'
         + ('SHOULD [decoupled decay]: with shrink > 0, norm/W0 of trunk and lm_head falls below the shrink-0 run. ELSE the decay is not applied.\n\n' if shrink else '')
         + 'SHOULD [Kahan-compensated bf16]: step move (of the stored bf16 weights) falls with lr but stays > 0 up to the last row. ELSE updates are lost to rounding.')
-    if not (out/'timing.tsv').exists(): train(out, ckdir, log, lr, wd, schedule, spike_scale, mixed, l2_ratio, bundle, project_only)
+    if not (out/'timing.tsv').exists(): train(out, ckdir, log, lr, wd, schedule, spike_scale, mixed, l2_ratio, bundle, project_only, sam)
     score(out, ckdir, log, mixed, smoke)
     shutil.rmtree(ckdir)  # 14.6 GB each; scores, monitor and demo are the record
 
 
-def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_ratio=0., bundle=False, project_only=False):
+def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_ratio=0., bundle=False, project_only=False, sam=False):
     cfg = rc.CFG; dev = cfg['device']; data = cfg['data']
     x, mask = (np.load(data/p, mmap_mode='r') for p in ('train.npy', 'targets.npy')); assert mask.sum() == cfg['targets']
     model = cfg['load_chat']().to(dev, torch.bfloat16); named = [(n, p) for n, p in model.named_parameters()]
@@ -331,8 +339,25 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
         log('\n## Group sparsity: median normalized row Hoyer by matrix type\n\n| type | Instruct | stage 1 | use penalty |\n|:--|--:|--:|:--|\n' + '\n'.join(
             f'| {k} | {hc[k]:.6f} | {hb[k]:.6f} | {k in active} |' for k in hc))
         cmp = np.loadtxt(out.parent/'run-full-lr1e-05-const-to-stage1-4M-shuf'/'monitor.tsv') if dev!='cpu' else np.array([[0,0,0,0,0,0,10.]])
+    if sam:
+        first = np.random.default_rng(717).permutation(len(x))[0]; eos = tokenizer().eos_token_id
+        cal = x[first,:(9 if dev=='cpu' else 257)]; ends = np.flatnonzero(cal==eos); cal = cal[:ends[0]+1] if len(ends) and ends[0]>0 else cal
+        sam_docs = probe['dolma'][:4]
+        def record(label, r):
+            log(f'\nRelative sharpness {label}: rho {r[0]:.6g}, clean NLL {r[1]:.5f}, rise {r[2]:.5f}, grad dot stored perturbation {r[3]:.5f}, ideal {r[4]:.5f}.')
+            with (out/'sharpness.tsv').open('a') as f: print(label, *r, sep='\t', file=f)
+        calibrated = sharpness(model,spike_matrices(named),[torch.tensor(cal.copy(),device=dev)[None].long()]); rho = calibrated[0]; record('calibration-train',calibrated)
+        record('Instruct',sharpness(model,spike_matrices(named),sam_docs,rho))
+        bm = spike_matrices(base.named_parameters()); base.to(torch.bfloat16)
+        for _,p in bm: p.requires_grad_(True)
+        record('stage1',sharpness(base,bm,sam_docs,rho)); del bm,p
     bnamed = list(base.named_parameters()); sb = spike_table(bnamed, {n: top_v(p) for n, p in spike_matrices(bnamed)}); del base, bnamed
     if dev == 'cuda': torch.cuda.empty_cache()
+    if sam and dev!='cpu':
+        plain = PeftModel.from_pretrained(cfg['load_chat']().to(dev),str(PLAIN_LORA/CKPTS[1][1])).merge_and_unload().eval()
+        plain.requires_grad_(False); pm = spike_matrices(plain.named_parameters())
+        for _,p in pm: p.requires_grad_(True)
+        record('plain-LoRA-4M-merged',sharpness(plain,pm,sam_docs,rho)); del plain,pm,p
     m0 = rc.monitor(model, probe); kl0, kl0_t = m0['kl'], m0['kl_t']
     vs = {n: top_v(p.detach()) for n, p in spike_matrices(named)}; s0 = spike_table(named, vs)
     log('\nSpikiness at step 0 (median over layers; both scale-free): sigma_1^2/||W||_F^2 and row kurtosis.\n\n'
@@ -364,11 +389,20 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
                 batch[j] = wrap_row(*batch[j], parts, tok.eos_token_id, split_rng)
                 mixed_targets += int(batch[j][1].sum())
         n = sum(int(keep[1:].sum()) for _, keep in batch); step_nll = 0.
-        for ids, keep in batch:
-            a = torch.tensor(ids.copy(), dtype=torch.long, device=dev); y = a.masked_fill(~torch.tensor(keep.copy(), device=dev), -100)[1:]
+        def row_loss(item):
+            ids,keep = item; a = torch.tensor(ids.copy(), dtype=torch.long, device=dev); y = a.masked_fill(~torch.tensor(keep.copy(), device=dev), -100)[1:]
             h = trunk(input_ids=a[None], use_cache=False).last_hidden_state[0,:-1]
-            loss = sum(checkpoint(token_loss, h[i:i+256], y[i:i+256], use_reentrant=False) for i in range(0, len(y), 256))
-            (loss/n).backward(); step_nll += loss.item()
+            return sum(checkpoint(token_loss, h[i:i+256], y[i:i+256], use_reentrant=False) for i in range(0, len(y), 256))
+        diag = step==1 or step % cfg['mon_every']==0 or counted+n>=pending[0]
+        if sam:
+            idx = (step-1)%len(batch); size = int(batch[idx][1][1:].sum()); original = row_loss(batch[idx])/size
+            original.backward(); clean = original.item(); del original
+        with perturbed(matrices,rho,diag) if sam else nullcontext() as dots:
+            if sam: model.zero_grad(set_to_none=True)
+            for j,item in enumerate(batch):
+                loss = row_loss(item); (loss/n).backward(); step_nll += loss.item()
+                if sam and diag and j==idx: rise = loss.item()/size-clean
+        if sam and diag: record(f'ascent-row-step-{step}',(rho,clean,rise,*dots))
         if spike_scale:  # penalty gradient added straight into .grad, one matrix at a time
             nll_n = torch.nn.utils.get_total_norm([p.grad for _, p in named]).item(); pen_sq = 0.
             if step == 1: grads = {}
@@ -407,7 +441,8 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
         if pending and counted >= pending[0]:
             if dev == 'cuda': torch.cuda.synchronize()
             sec = time.monotonic()-start; pending.pop(0); model.save_pretrained(ckdir/f'step-{step}')
-            if l2_ratio:
+            if sam: record(f'checkpoint-{counted}',sharpness(model,matrices,sam_docs,rho))
+            if l2_ratio or sam:
                 distances = matrix_distances(matrices, w0, wb)
                 with (out/'matrix-distances.tsv').open('a') as f:
                     for kind, vals in distances.items(): print(step, counted, kind, *vals, sep='\t', file=f)
@@ -471,4 +506,5 @@ if __name__ == '__main__':
     cli.add_argument('--l2-ratio', type=float, default=0., help='coupled L2 on block matrices; penalty/NLL gradient RMS per matrix type just after warmup')
     cli.add_argument('--project-hoyer', action='store_true', help='project six matrix updates and add premise-gated normalized row sparsity')
     cli.add_argument('--project-only', action='store_true', help='same six projections as --project-hoyer, but no group sparsity')
-    a = cli.parse_args(); main(a.lr, a.shrink, a.max_targets, a.smoke, a.schedule, a.data, a.target, a.spike_scale, a.mixed_chat, a.l2_ratio, a.project_hoyer, a.project_only)
+    cli.add_argument('--sam', action='store_true', help='relative-radius SAM on seven block matrices; quarter-batch ascent')
+    a = cli.parse_args(); main(a.lr, a.shrink, a.max_targets, a.smoke, a.schedule, a.data, a.target, a.spike_scale, a.mixed_chat, a.l2_ratio, a.project_hoyer, a.project_only, a.sam)
