@@ -37,6 +37,7 @@ from run_pilot import load
 
 WARMUP, BETAS, CHUNK = 50, (0.9, 0.95), 1 << 25  # CHUNK: elements per optimizer slice, bounds fp32 temporaries to ~0.13 GB each
 GROUPS = ('trunk', 'lm_head', 'norm', 'embed')
+NO_DECAY = ('embed', 'norm')  # OLMo skips embeddings; norm gains set the scale the post-norms otherwise cancel, so decaying them changes the function (stage-1 runs before 2026-12-09 decayed them)
 QUESTION_STAGE1 = ('Question: how much of the gap from Instruct to the pre-trained base (end of stage 1) does full fine-tuning on Dolma 3 close, '
                    'and does decoupled L2 (--shrink) help? "Base" below means the stage-1 checkpoint, except in the demo, whose Base column is the released base.')
 
@@ -56,7 +57,7 @@ def adamw_kahan(named, state, lr, step, wd=0., eps=1e-8, measure=False):
         for i in range(0, pf.numel(), CHUNK):
             sl = slice(i, i + CHUNK); g = gf[sl].float(); w = pf[sl].to(torch.float32, copy=True); exact = w + cf[sl].float()
             m32 = mf[sl].float().mul_(b1).add_(g, alpha=1-b1); v32 = vf[sl].float().mul_(b2).addcmul_(g, g, value=1-b2)
-            exact -= lr * ((m32 / (1-b1**step)) / (v32 / (1-b2**step)).sqrt_().add_(eps) + (0. if group(name) == 'embed' else wd) * exact)  # OLMo: no decay on embeddings
+            exact -= lr * ((m32 / (1-b1**step)) / (v32 / (1-b2**step)).sqrt_().add_(eps) + (0. if group(name) in NO_DECAY else wd) * exact)
             pf[sl] = exact; cf[sl] = exact - pf[sl].float(); mf[sl] = m32; vf[sl] = v32
             if measure: moved[group(name)] += (pf[sl].float() - w).square().sum().item()
         p.grad = None
@@ -100,7 +101,7 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target):
         f'argv: `{shlex.join(sys.argv)}`\n\n' + rc.config_table({
             'trained': 'every weight: blocks, lm_head, embeddings, norm gains', 'precision': 'bf16 weights, grads and Adam moments; Kahan-compensated weight updates (bf16 buffer)',
             'optimizer': f'AdamW peak lr {lr:g}, betas {BETAS}, grad clip 1.0',
-            'weight decay': f'{wd:.4g} decoupled, on all but embeddings (as OLMo); alone it would shrink weights by {shrink:.1%} over the run (sum of lr {sum_lr:.4g})',
+            'weight decay': f'{wd:.4g} decoupled, on block matrices and lm_head (not embeddings or norm gains); alone it would shrink them by {shrink:.1%} over the run (sum of lr {sum_lr:.4g})',
             'schedule': f'{WARMUP}-step linear warmup, then ' + ('constant' if schedule == 'constant' else f'cosine to 0 at {cfg["ckpts"][-1]/1e6:g}M targets'),
             'reference ("Base" in every gap)': f'allenai/Olmo-3-1025-7B, {target} ({STAGES[target][:8]})', 'training data': f'`{cfg["data"]}/train.npy`', 'batch': f'{rc.ROWS_PER_STEP} x 2048-token rows per step', 'row order': 'shuffled (seed 717), as run-plain-shuf',
             'checkpoints (targets)': ', '.join(f'{c/1e6:g}M' for c in cfg['ckpts']), 'checkpoint dir': f'`{ckdir}` (not retrieved)', 'seed': 717}) + '\n\n'

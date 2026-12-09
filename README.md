@@ -14,7 +14,14 @@
 
 OLMo 3 **32B**, from the wall-clock times in the OLMo 3 report §2.4 ([`docs/sources/olmo/olmo3-report.md`](docs/sources/olmo/olmo3-report.md)): pre-training 9.5 days on 512 GPUs then 35 days on 1,024; mid-training 1.5 days on 2 × 512; long context about 1 day on 1,024; post-training about 9 days, assumed here to use the whole 1,024-GPU cluster (an upper bound). The report prices the total at $2.75M. The 7B costs less, in about the same proportions. Pre-training is most of the cost, which is why the pre-trained base is the target.
 
-## OLMo 3 7B: training Instruct on its own pre-training text
+## OLMo 3 7B: recovering the pre-trained base
+<!-- Drafted by Pi/Claude, 2026-12-09. -->
+
+![KL and hidden-state gap closed to the stage-1 base vs Dolma 3 training targets](docs/results/olmo-stage1-curve-wikitext_test.png)
+
+OLMo publishes its base checkpoints by stage, so the target here is the pre-trained base (end of stage 1, Dolma 3 only, most of the cost), not the released base (which also had mid-training and long-context training). Full fine-tuning of OLMo 3 7B Instruct on Dolma 3 at a constant learning rate closes 55% of the next-token KL gap to the pre-trained base by 1M tokens (about 5 minutes on one H200) and 17% of the hidden-state gap, then levels off. For scale, the released base itself closes 63% (KL) and 33% (hidden states) of Instruct's gap to the pre-trained base. Weight decay (L2) did not help: 4% shrink changed nothing, 10% was ahead at 0.25M and behind at 4M. OLMo 3 normalizes queries, keys and each block's output, so shrinking most weight matrices changes nothing in the outputs; the decay moved the weights toward the base without moving the function. Table, demo and details: [`docs/olmo-recovery.md`](docs/olmo-recovery.md#recovering-the-pre-trained-base-stage-1).
+
+## OLMo 3 7B: training Instruct on its own pre-training text (LoRA, released base)
 <!-- Drafted by Pi/Claude, 2026-12-08. -->
 
 ![OLMo 3 7B Instruct to Base: gap closed vs Dolma 3 training tokens](docs/results/olmo-curve-wikitext_test.png)
