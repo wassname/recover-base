@@ -31,7 +31,10 @@ from torch.utils.checkpoint import checkpoint
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from demo import demo
 from olmo import run_curve as rc
-from olmo.prepare_dolma import BASE
+from olmo.prepare_dolma import BASE, INSTRUCT, INSTRUCT_REV
+from olmo.chat_template_check import CKPTS, PROMPTS, RUN as PLAIN_LORA, generate_all
+from peft import PeftModel
+from transformers import AutoTokenizer
 from olmo.score_stages import STAGES
 from run_pilot import load
 
@@ -111,13 +114,90 @@ def lr_at(step, peak, steps, schedule):
     return peak * 0.5 * (1 + math.cos(math.pi * min(1., (step - WARMUP) / (steps - WARMUP))))
 
 
-def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale):
+# First 24 No Robots test rows in file order with category Open QA, <=130 characters and final '?'.
+# HuggingFaceH4/no_robots@e6f9a4ac5c37faeb744ba9ecf0473184d7f8105b; no answers used.
+QUESTIONS = (
+    'Who is Dale Chihuly and what type of art does he produce?', 'What is the fastest flying bird?',
+    'How was Peanut Butter invented?', 'Who was John Jacob Astor?', 'How long was the Revolutionary War?',
+    'What is the national bird of Belize?', 'What was the top-selling manga in 2020?', 'Who was the English monarch in 1890?',
+    'Who was John T. Scope?', 'What is the Cinque Terre?', 'How many islands is Japan comprised of?', 'When was Samsung founded?',
+    'When was the Hoover Dam built?', 'When did the series Vanderpump Rules premiere?', 'What is the largest wine-producing area on the planet?',
+    'What is The Ombalantu baobab tree?', 'What are the educational requirements to become a lawyer in NY?',
+    'What does boredom mean and what use does it have?', 'What is the Haiku, and where did it originate?',
+    'What breed of dog is best for avoiding allergy problems?', 'Which land animal can hold its breath underwater the longest?',
+    'What is the International Atomic Time (TAI), and how does it differ from Coordinated Universal Time?',
+    'How is gold utilized in different sectors?', 'When were women first admitted to West Point?',
+)
+
+
+def tokenizer():
+    return AutoTokenizer.from_pretrained(INSTRUCT, revision=INSTRUCT_REV, local_files_only=True)
+
+
+def template_parts(tok):
+    rendered = tok.apply_chat_template([{'role':'user','content':'USERCONTENT'}, {'role':'assistant','content':'ASSISTANTCONTENT'}], tokenize=False)
+    pre, rest = rendered.split('USERCONTENT'); mid, end = rest.split('ASSISTANTCONTENT')
+    return tuple(tok.encode(s, add_special_tokens=False) for s in (pre, mid, end))
+
+
+def wrap_row(ids, keep, parts, eos, rng):
+    # Dolma rows are packed: never turn the end of one document into the answer to another.
+    seq, mask = [], []
+    def segment(tokens, labels):
+        seq.extend(tokens); mask.extend(labels)
+    start = 0
+    for stop in [*np.flatnonzero(ids == eos), len(ids)]:
+        if stop-start >= 2:
+            cut = rng.integers(start+1, stop)
+            for header, a, b in zip(parts, (start, cut, stop), (cut, stop, stop), strict=True):
+                segment(header, [False]*len(header)); segment(ids[a:b], keep[a:b])
+        start = stop+1
+    return np.asarray(seq, dtype=ids.dtype), np.asarray(mask, dtype=bool)
+
+
+@torch.inference_mode()
+def chat_check(out, log, get, timing, smoke):
+    tok = tokenizer()
+    fmt = lambda q: tok.apply_chat_template([{'role':'user', 'content':q}], tokenize=False, add_generation_prompt=True)
+    qs = QUESTIONS[:2] if smoke else QUESTIONS
+    base = get('base')
+    contexts = [tok(fmt(q), add_special_tokens=False, return_tensors='pt').input_ids.to(base.device) for q in qs]
+    if smoke: contexts = [x % base.config.vocab_size for x in contexts]
+    def logprobs(model):
+        return torch.stack([model(x, use_cache=False).logits[0,-1].float().log_softmax(-1) for x in contexts])
+    ref = logprobs(base); prob = ref.exp(); rows = []; demos = {}
+    def measure(label, model):
+        vals = (prob * (ref-logprobs(model))).sum(-1).tolist()
+        rows.extend(zip([label]*len(qs), qs, vals, strict=True))
+        if not smoke:
+            demos[label] = generate_all(model, tok, [fmt(q) for q in PROMPTS])
+    measure('Stage-1 base', base); chat = get('chat'); measure('Instruct', chat)
+    for step, count, *_ in timing: measure(f'Mixed full ({int(count):,})', get(f's{int(step)}'))
+    if not smoke:
+        for label, step in CKPTS[:2]:
+            adapter = PeftModel.from_pretrained(chat, str(PLAIN_LORA/step)).eval()
+            measure('Plain '+label, adapter); chat = adapter.unload()
+    with (out/'chat-kl.tsv').open('w') as f:
+        csv.writer(f, delimiter='\t', lineterminator='\n').writerows([('model','question','kl_base_model'), *rows])
+    (out/'chat-demo.json').write_text(json.dumps({'prompts':PROMPTS, 'outputs':demos}, indent=2))
+    means = {label:np.mean([v for m, _, v in rows if m==label]) for label, _, _ in rows}
+    assert abs(means['Stage-1 base']) < 1e-6 and means['Instruct'] > 0
+    log('\n## Real questions: first answer token\n\n| Model | KL gap closed | KL (nats) |\n|:--|--:|--:|\n' + '\n'.join(
+        f'| {m} | {1-v/means["Instruct"]:.1%} | {v:.4f} |' for m,v in means.items()))
+
+
+def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mixed=False):
     if smoke: rc.setup_smoke(); globals()['WARMUP'] = 2
     else:
         if data: rc.CFG['data'] = Path(data)
         rc.CFG['load_base'] = lambda: load(BASE, STAGES[target])  # the reference every gap is measured to
     cfg = rc.CFG; cfg['ckpts'] = tuple(c for c in cfg['ckpts'] if c <= max_targets) if not smoke else cfg['ckpts']
     name = f'run-full-lr{lr:g}' + ('-const' if schedule == 'constant' else '') + (f'-shrink{shrink:g}' if shrink else '') + (f'-{Path(data).name.split("-")[-1]}' if data else '') + ('' if target == 'main' else f'-to-{target}') + (f'-spike{spike_scale:g}' if spike_scale else '') + f'-{max_targets//10**6}M-shuf'
+    if mixed:
+        assert target == 'stage1' and schedule == 'constant' and not (data or shrink or spike_scale)
+        cfg['ckpts'] = (4094, 16376) if smoke else (1_000_000, 4_000_000)
+        assert smoke or max_targets == cfg['ckpts'][-1]
+        name += '-mixed-chat'
     out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / name; out.mkdir(parents=True, exist_ok=True)
     ckdir = Path(os.environ.get('CKPT_ROOT', out.parent / 'ckpt')) / name; torch.manual_seed(717)  # Modal: local disk, not the Volume
     def log(s):
@@ -127,6 +207,11 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale):
     x = np.load(cfg['data']/'targets.npy', mmap_mode='r'); steps = math.ceil(cfg['ckpts'][-1] / (cfg['targets']/len(x)) / rc.ROWS_PER_STEP)
     sum_lr = sum(lr_at(t, lr, max(steps, WARMUP+1), schedule) for t in range(1, steps+1)); wd = math.log(1/(1-shrink)) / sum_lr
     question = (QUESTION_STAGE1 if target == 'stage1' else __doc__.split(chr(10)+chr(10))[1])
+    if mixed:
+        question = ('Does template exposure move the first answer-token distribution toward stage 1 on real questions? '
+                    'SHOULD: mixed > saved plain LoRA on 24 held-out No Robots questions, and less assistant-like text on the five greedy demos '
+                    '(fable: 70%). SHOULD: WikiText KL gap closed 52–55% and relative trunk distance near 1.00; '
+                    'compare to the matched plain full-weight run. A gain only on split documents would not count.')
     log(f'\n# OLMo 3 7B Instruct -> {target} base, full fine-tuning on {cfg["data"].name}\n\n{question}\n\n'
         f'argv: `{shlex.join(sys.argv)}`\n\n' + rc.config_table({
             'trained': 'every weight: blocks, lm_head, embeddings, norm gains', 'precision': 'bf16 weights, grads and Adam moments; Kahan-compensated weight updates (bf16 buffer)',
@@ -144,12 +229,12 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale):
         'SHOULD [training objective]: held-out Dolma NLL falls below Instruct\'s and stays down. ELSE the LR is too high for full fine-tuning.\n\n'
         + ('SHOULD [decoupled decay]: with shrink > 0, norm/W0 of trunk and lm_head falls below the shrink-0 run. ELSE the decay is not applied.\n\n' if shrink else '')
         + 'SHOULD [Kahan-compensated bf16]: step move (of the stored bf16 weights) falls with lr but stays > 0 up to the last row. ELSE updates are lost to rounding.')
-    if not (out/'timing.tsv').exists(): train(out, ckdir, log, lr, wd, schedule, spike_scale)
-    score(out, ckdir, log)
+    if not (out/'timing.tsv').exists(): train(out, ckdir, log, lr, wd, schedule, spike_scale, mixed)
+    score(out, ckdir, log, mixed, smoke)
     shutil.rmtree(ckdir)  # 14.6 GB each; scores, monitor and demo are the record
 
 
-def train(out, ckdir, log, peak, wd, schedule, spike_scale):
+def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False):
     cfg = rc.CFG; dev = cfg['device']; data = cfg['data']
     x, mask = (np.load(data/p, mmap_mode='r') for p in ('train.npy', 'targets.npy')); assert mask.sum() == cfg['targets']
     model = cfg['load_chat']().to(dev, torch.bfloat16); named = [(n, p) for n, p in model.named_parameters()]
@@ -187,9 +272,18 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale):
         'Fisher trace | step move trunk | ΔW/W0 trunk | dist to Base trunk↓ | dist to Base lm_head↓ | sigma_1^2/F^2 down_proj | penalty/NLL gradient | targets/s | peak GiB |\n'
         '|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
     notes, pen_ratio = [], float('nan')
+    mixed_targets = 0
+    if mixed:
+        tok = tokenizer(); parts = template_parts(tok); split_rng = np.random.default_rng(718)
+        if dev == 'cpu': parts = [[i % model.config.vocab_size for i in s] for s in parts]
     for step, row in enumerate(range(0, len(x), rc.ROWS_PER_STEP), 1):
-        rows = order[row:min(row+rc.ROWS_PER_STEP, len(x))]; n = int(mask[rows].sum()); step_nll = 0.
-        for ids, keep in zip(x[rows], mask[rows], strict=True):
+        rows = order[row:min(row+rc.ROWS_PER_STEP, len(x))]; batch = list(zip(x[rows], mask[rows], strict=True))
+        if mixed:
+            for j in range(1, len(batch), 2):
+                batch[j] = wrap_row(*batch[j], parts, tok.eos_token_id, split_rng)
+                mixed_targets += int(batch[j][1].sum())
+        n = sum(int(keep[1:].sum()) for _, keep in batch); step_nll = 0.
+        for ids, keep in batch:
             a = torch.tensor(ids.copy(), dtype=torch.long, device=dev); y = a.masked_fill(~torch.tensor(keep.copy(), device=dev), -100)[1:]
             h = trunk(input_ids=a[None], use_cache=False).last_hidden_state[0,:-1]
             loss = sum(checkpoint(token_loss, h[i:i+256], y[i:i+256], use_reentrant=False) for i in range(0, len(y), 256))
@@ -208,7 +302,7 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale):
                 notes = [f'<!-- spike penalty fixed at step 1: lambda = {lam:.4g} ({spike_scale:g} x matched; ||grad NLL|| {nll_n:.4g}, ||grad penalty/lambda|| {math.sqrt(pen_sq):.4g}) -->']
             pen_ratio = lam * math.sqrt(pen_sq) / nll_n
         norm = torch.nn.utils.clip_grad_norm_([p for _, p in named], 1.0, error_if_nonfinite=True); win.add(step_nll, n, norm.item())
-        lr = lr_at(step, peak, max(steps, WARMUP+1), schedule); mon = step % cfg['mon_every'] == 0 or step == steps
+        lr = lr_at(step, peak, max(steps, WARMUP+1), schedule); mon = step % cfg['mon_every'] == 0 or step == steps or (mixed and counted+n >= pending[0])
         moved = adamw_kahan(named, state, lr, step, wd, measure=mon); counted += n
         if mon:
             m = rc.monitor(model, probe); ws = weight_stats(named, w0, wb); tn, gm, gx, clip = win.row(); st = spike_table(named, vs)
@@ -224,6 +318,7 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale):
             with (out/'timing.tsv').open('a') as f: print(step, counted, f'{sec:.1f}', 1.0, sep='\t', file=f)
         if not pending: break
     assert counted >= cfg['ckpts'][-1]
+    if mixed: log(f'\nWrapped document targets: {mixed_targets:,} / {counted:,} ({mixed_targets/counted:.2%}).')
     log('\n' + '\n'.join(notes))
     log(f'\nTrained {counted:,} targets in {time.monotonic()-start:.0f} s.\n\n### weights by group\n\n'
         '| targets (M) | lr | ' + ' | '.join(f'{k} step move | {k} ΔW/W0 | {k} norm/W0 | {k} dist to Base↓' for k in GROUPS) + ' |\n|---:|---:|' + '---:|' * 4 * len(GROUPS) + '\n'
@@ -236,7 +331,7 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale):
 
 
 @torch.inference_mode()
-def score(out, ckdir, log):
+def score(out, ckdir, log, mixed=False, smoke=False):
     cfg = rc.CFG; dev = cfg['device']
     base = cfg['load_base']().to(dev).eval(); chat = cfg['load_chat']().to(dev).eval()
     timing = [tuple(map(float, r)) for r in csv.reader((out/'timing.tsv').open(), delimiter='\t')]
@@ -252,7 +347,8 @@ def score(out, ckdir, log):
     run = lambda name, split, temps=(1.,): rc.measure(get(name), base, sets[split], dev, temps)
     last = f's{int(timing[-1][0])}'
     demo_last = lambda: demo(get(last), f'Recovered ({out.name}, {timing[-1][1]/1e6:.0f}M targets)', log, rc.PAIR)
-    rc.score_table([('base', 0), ('chat', 0), *[(f's{int(s)}', int(c)) for s, c, *_ in timing]], run, log, out, demo_last if cfg['demo'] else None)
+    rc.score_table([('base', 0), ('chat', 0), *[(f's{int(s)}', int(c)) for s, c, *_ in timing]], run, log, out, demo_last if cfg['demo'] and not mixed else None)
+    if mixed: chat_check(out, log, get, timing, smoke)
 
 
 if __name__ == '__main__':
@@ -262,4 +358,5 @@ if __name__ == '__main__':
     cli.add_argument('--data', default=None, help='data dir, e.g. outputs/olmo/data-dolmino; default Dolma 3 (outputs/olmo/data)')
     cli.add_argument('--target', choices=list(STAGES), default='main', help='reference base: stage1 = end of Dolma 3 pre-training, main = released base')
     cli.add_argument('--spike-scale', type=float, default=0., help='spike penalty gradient / NLL gradient at step 1; 0 = off')
-    a = cli.parse_args(); main(a.lr, a.shrink, a.max_targets, a.smoke, a.schedule, a.data, a.target, a.spike_scale)
+    cli.add_argument('--mixed-chat', action='store_true', help='wrap alternate Dolma rows in the Instruct template, loss on document content only')
+    a = cli.parse_args(); main(a.lr, a.shrink, a.max_targets, a.smoke, a.schedule, a.data, a.target, a.spike_scale, a.mixed_chat)
