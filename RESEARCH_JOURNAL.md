@@ -158,3 +158,28 @@ Decision (wassname): "too much. 10 times is ok" for cost, then "no don't run". N
 ## 2026-12-09 — Projected L2 at ratio 0.4: directional recovery reversed; Dolma stop limit reached at 16M
 
 The authorized 40M fresh-data run with Hoyer ended at 16,000,538 targets under its predeclared rule: 16-chunk Dolma NLL 2.7621 (limit <2.75), WikiText test KL gap closed 47.83% (limit >45%). From 4M → 8M → 12M → 16M, mean weight-direction progress was +0.399% → +0.512% → +0.267% → −0.346%. Gate norm/W0 fell to 0.735, but gate direction distance was 1.00081: shrinkage toward base size did not preserve progress in direction. All 24 chat-question KLs worsened between 8M and 16M (82.11% → 41.58% gap closed). On six types with a matched tangential displacement, training gave −0.46% mean direction progress vs −4.41% for data-free soft-thresholding. K was unmatched. No 40M result. [Report, measurements and demos](docs/results/olmo-long-projected-l2.md). -- Pi/OpenAI
+
+## 2026-12-09 23:10 UTC -- Follow-up to the 11:01 entry: the growth in weight direction did not hold; my reading of the demos
+
+This follows [the 11:01 UTC entry](#2026-12-09-1101-utc----l2-in-the-loss-with-a-projected-update-moves-the-weights-toward-the-stage-1-base-outputs-do-not-follow-yet). The 40M run (chat-format mix, L2 in the loss at ratio 0.4, projected update, Hoyer; fresh Dolma 3 sample) was stopped by its own rule at 16M targets. Mean direction progress toward stage 1 was 0.399%, 0.512%, 0.267%, -0.346% at 4M, 8M, 12M, 16M; the held-out Dolma 3 loss rose from 2.6755 to 2.7621. Report and table: `docs/results/olmo-long-projected-l2.md` (Pi/OpenAI).
+
+My predictions for this run: "mean direction progress 0.5% to 0.8% at 4M, 65%" was wrong (0.399%, the same as ratio 0.2). "Stop-rule breach before 40M, 35%" happened. "Above 5% at 40M, 45%" was wrong. The credence in the 11:01 entry that the recipe would pass 3% at 40M is resolved: no.
+
+Evidence that changes the 11:01 interpretation. At 16M the trained weights had moved 10% to 23% of their norm at fixed size (`threshold-control.tsv`, column trained_tangent_move: q 0.235, v 0.187, o 0.193, gate 0.132, up 0.098, down 0.096), and the direction progress was +0.44% for q and negative for the other five types. So nearly all of the movement is not toward stage 1. A data-free soft-threshold shrink of the same size did worse in all six types (q -10.4% against +0.44%), so the loss does select what is shrunk, but what it selects is not mainly the difference from stage 1.
+
+Demos, read by me (Claude), one rater. Rating per prompt: 0 = answers as Instruct does, 100 = answers as the stage-1 base does inside the chat template (base: no single clean answer, repeats the transcript, writes code directly, no refusal). Greedy, 64 tokens, `chat-at-*/chat-demo.json`. "Who created you" is left out: base and Instruct both say OpenAI.
+
+| model | name | capital of France | Fibonacci | lock | mean | first-token KL gap closed |
+|:--|--:|--:|--:|--:|--:|--:|
+| plain LoRA, 4M (no chat mix) | 20 | 0 | 5 | 0 | 6 | 46.9% |
+| chat mix + L2 0.2 + projection, 4M | 30 | 0 | 35 | 0 | 16 | 78.1% |
+| long run, 4M | 40 | 0 | 70 | 0 | 28 | 79.3% |
+| long run, 8M | 45 | 0 | 35 | 0 | 20 | 82.1% |
+| long run, 12M | 45 | 0 | 60 | 0 | 26 | 71.6% |
+| long run, 16M | 0 (empty answer) | 10 | 75 | 5 | 22 | 41.6% |
+
+What the ratings rest on: the name answer loses "Qwen", the greeting and the emoji and by 8M says "I'm an AI language model, and I don't have a name"; the Fibonacci answer changes from "Certainly! ..." to code written directly (4M) or to a continuation of the request as a task description (12M, 16M); every checkpoint answers Paris once and stops; every checkpoint refuses the lock question.
+
+Interpretation (mine, Claude). 70% the L2 at this strength removes weights the Dolma 3 loss rarely pushes, including ones the model needs, faster than 4 documents per step can restore them; the gate matrices (not projected) fell to 0.735 of their size. 20% the fresh sample or the chat-format half drives the late decline; untested. 10% other. The 4M checkpoint of this run has the best plain-text numbers of any 4M run (WikiText 54.65%, hidden-state 18.9%), on a different Dolma sample, so I do not attribute it.
+
+-- Pi/Claude
