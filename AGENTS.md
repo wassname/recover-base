@@ -66,4 +66,9 @@ Use OLMo 3 7B (`allenai/Olmo-3-1025-7B` vs `allenai/Olmo-3-7B-Instruct`): its pr
 
 Before running a rung, check its premise without training: is Instruct larger than Base **in that rung's metric**? If not, that rung has no reason to push toward Base. Rungs 1–2: `scripts/spectra.py`. Rungs 3–4: K-FAC factors on pre-training-like text at both models.
 
-Evidence so far (Qwen3-4B, FineWeb): Base − Chat is spread almost evenly across Chat's FineWeb curvature, slightly steep (`outputs/kfac/kfac.tsv`); deleting Chat's flattest components moved it away from Base. Every plain LoRA update was orthogonal to Base − Chat (cosine < 0.006).
+Evidence so far (Qwen3-4B, FineWeb): Base − Chat is spread almost evenly across Chat's FineWeb curvature, slightly steep (`outputs/kfac/kfac.tsv`); deleting Chat's flattest components moved it away from Base. Every plain LoRA update had cosine < 0.006 with Base − Chat; this says little (see below).
+
+## Concept: compare weights by distance, not by cosine (wassname)
+
+A cosine measures only the angle and ignores magnitude, and when the two vectors live in different subspaces it misleads. A rank-r update can only point inside its own r-dimensional span, while Base − Instruct is spread over almost all directions (rank 32 holds only 4–10% of it, `outputs/olmo/geometry.tsv`). So the largest possible cosine is about √(share of Base − Instruct inside that span), roughly 0.2–0.3, and a small cosine is nearly guaranteed. Use a magnitude instead: weight-space distance to Base, ‖W − W_Base‖ / ‖W_Instruct − W_Base‖ per parameter group (1 = Instruct, 0 = Base; logged by `scripts/olmo/run_full.py`), alongside the functional distances (KL and hidden-state gap closed).
+<!-- drafted by Pi/Claude from wassname's point, 2026-12-09 -->
