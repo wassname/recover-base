@@ -72,3 +72,21 @@ Weight-space distance to stage 1 relative to Instruct's (block matrices, at 4M):
 Inference: the plateau near 55% holds for the stage-1 target as for the released base; L2 shrinks weights toward stage 1 in weight space without moving the function toward it, and the 10% setting costs held-out Dolma loss. Credence ~75% that no constant-LR L2 strength on 4M targets beats no L2 by more than 2 points after 0.5M; untested: a long run (the grokking idea) and L2 that skips norm gains.
 
 -- Pi/Claude
+
+## 2026-12-09 — Instruct vs base weights: size or direction?
+
+Question (wassname: "maybe you should be measuring that"): how much of Instruct's weight difference from each base is overall size, how much direction? `scripts/olmo/size_vs_direction.py`, medians over layers, `docs/results/olmo-size-vs-direction.md`.
+
+| matrix | vs released base: size ratio | rescalable share | direction dist | vs stage 1: size ratio | rescalable share | direction dist |
+|:--|--:|--:|--:|--:|--:|--:|
+| q/k_proj | 1.040 | 7.6% | 0.29 | 1.49 | 56% | 0.73 |
+| v/o_proj | 1.038 | 7.3% | 0.23-0.24 | 1.47-1.48 | 55-56% | 0.65-0.66 |
+| gate_proj | 1.037 | 7.0% | 0.28 | 1.40 | 49% | 0.70 |
+| up/down_proj | 1.040 | 7.6% | 0.26 | 1.50 | 57% | 0.65-0.67 |
+| lm_head | 0.93 | 0.4% | 0.45 | 1.05 | 20% | 0.80 |
+| block norm gains | 1.007 | 24% | 0.02 | 0.88 | 89% | 0.04 |
+
+Observations: against the released base, post-training's change is >92% direction. Against stage 1, Instruct's block matrices are ~1.5x larger (so mid-training plus long context grew them ~44%), and ~55% of the squared gap is a rescaling; the directions also differ a lot (unit-matrix distance ~0.7). Norm gains are 12% smaller in Instruct than stage 1.
+Inference: for q, k, v, o, up, down the 1.5x size gap does not affect the function (post-norm/QK-norm), so the function-relevant gap to stage 1 is direction plus gate_proj's scale (1.40x, inside SiLU) and the norm gains (which L2 pushes the wrong way). Our full FT moved block weights ~1% (ΔW/W0) against a ~0.7 direction gap.
+
+-- Pi/Claude
