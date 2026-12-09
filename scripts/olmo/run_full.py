@@ -51,7 +51,7 @@ def adamw_kahan(named, state, lr, step, wd=0., eps=1e-8, measure=False):
         for i in range(0, pf.numel(), CHUNK):
             sl = slice(i, i + CHUNK); g = gf[sl].float(); w = pf[sl].to(torch.float32, copy=True); exact = w + cf[sl].float()
             m32 = mf[sl].float().mul_(b1).add_(g, alpha=1-b1); v32 = vf[sl].float().mul_(b2).addcmul_(g, g, value=1-b2)
-            exact -= lr * ((m32 / (1-b1**step)) / (v32 / (1-b2**step)).sqrt_().add_(eps) + wd * exact)
+            exact -= lr * ((m32 / (1-b1**step)) / (v32 / (1-b2**step)).sqrt_().add_(eps) + (0. if group(name) == 'embed' else wd) * exact)  # OLMo: no decay on embeddings
             pf[sl] = exact; cf[sl] = exact - pf[sl].float(); mf[sl] = m32; vf[sl] = v32
             if measure: moved[group(name)] += (pf[sl].float() - w).square().sum().item()
         p.grad = None
@@ -59,13 +59,15 @@ def adamw_kahan(named, state, lr, step, wd=0., eps=1e-8, measure=False):
 
 
 @torch.no_grad()
-def weight_stats(named, w0):
-    """Per group: ||W - W0|| / ||W0|| and ||W|| / ||W0||, with W0 held in CPU RAM."""
-    d2, n2, w2 = (collections.defaultdict(float) for _ in range(3))
+def weight_stats(named, w0, wb):
+    """Per group: ||W - W0|| / ||W0||, ||W|| / ||W0||, and the weight-space distance to Base relative to Instruct's,
+    ||W - Wb|| / ||W0 - Wb|| (< 1 = closer to Base; a magnitude, not an angle). W0 and Wb are held in CPU RAM."""
+    d2, n2, w2, b2, b02 = (collections.defaultdict(float) for _ in range(5))
     for name, p in named:
-        k = group(name); ref = w0[name].to(p.device, non_blocking=True).float(); w = p.float()
+        k = group(name); ref = w0[name].to(p.device).float(); base = wb[name].to(p.device).float(); w = p.float()
         d2[k] += (w - ref).square().sum().item(); n2[k] += ref.square().sum().item(); w2[k] += w.square().sum().item()
-    return {k: (math.sqrt(d2[k]/n2[k]), math.sqrt(w2[k]/n2[k]), n2[k]) for k in n2}
+        b2[k] += (w - base).square().sum().item(); b02[k] += (ref - base).square().sum().item()
+    return {k: (math.sqrt(d2[k]/n2[k]), math.sqrt(w2[k]/n2[k]), n2[k], math.sqrt(b2[k]/b02[k]) if b02[k] else float('nan')) for k in n2}  # nan: group identical in Base and Instruct (smoke norms)
 
 
 def lr_at(step, peak, steps, schedule):
@@ -73,27 +75,32 @@ def lr_at(step, peak, steps, schedule):
     return peak * 0.5 * (1 + math.cos(math.pi * min(1., (step - WARMUP) / (steps - WARMUP))))
 
 
-def main(lr, wd, max_targets, smoke, schedule):
+def main(lr, shrink, max_targets, smoke, schedule):
     if smoke: rc.setup_smoke(); globals()['WARMUP'] = 2
     cfg = rc.CFG; cfg['ckpts'] = tuple(c for c in cfg['ckpts'] if c <= max_targets) if not smoke else cfg['ckpts']
-    name = f'run-full-lr{lr:g}' + ('-const' if schedule == 'constant' else '') + (f'-wd{wd:g}' if wd else '') + f'-{max_targets//10**6}M-shuf'
+    name = f'run-full-lr{lr:g}' + ('-const' if schedule == 'constant' else '') + (f'-shrink{shrink:g}' if shrink else '') + f'-{max_targets//10**6}M-shuf'
     out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / name; out.mkdir(parents=True, exist_ok=True)
     ckdir = Path(os.environ.get('CKPT_ROOT', out.parent / 'ckpt')) / name; torch.manual_seed(717)  # Modal: local disk, not the Volume
     def log(s):
         with (out/'run.md').open('a') as f: print(s, file=f)
         print(s, flush=True)
+    # Weight decay set by the shrink it would cause alone: prod(1 - lr_t wd) = 1 - shrink. Base is ~3.9% smaller than Instruct.
+    x = np.load(cfg['data']/'targets.npy', mmap_mode='r'); steps = math.ceil(cfg['ckpts'][-1] / (cfg['targets']/len(x)) / rc.ROWS_PER_STEP)
+    sum_lr = sum(lr_at(t, lr, max(steps, WARMUP+1), schedule) for t in range(1, steps+1)); wd = -math.log(1-shrink) / sum_lr
     log(f'\n# OLMo 3 7B Instruct -> Base, full fine-tuning on Dolma 3\n\n{__doc__.split(chr(10)+chr(10))[1]}\n\n'
         f'argv: `{shlex.join(sys.argv)}`\n\n' + rc.config_table({
             'trained': 'every weight: blocks, lm_head, embeddings, norm gains', 'precision': 'bf16 weights, grads and Adam moments; Kahan-compensated weight updates (bf16 buffer)',
-            'optimizer': f'AdamW peak lr {lr:g}, betas {BETAS}, weight_decay {wd:g} (decoupled), grad clip 1.0',
+            'optimizer': f'AdamW peak lr {lr:g}, betas {BETAS}, grad clip 1.0',
+            'weight decay': f'{wd:.4g} decoupled, on all but embeddings (as OLMo); alone it would shrink weights by {shrink:.1%} over the run (sum of lr {sum_lr:.4g})',
             'schedule': f'{WARMUP}-step linear warmup, then ' + ('constant' if schedule == 'constant' else f'cosine to 0 at {cfg["ckpts"][-1]/1e6:g}M targets'),
             'batch': f'{rc.ROWS_PER_STEP} x 2048-token rows per step', 'row order': 'shuffled (seed 717), as run-plain-shuf',
             'checkpoints (targets)': ', '.join(f'{c/1e6:g}M' for c in cfg['ckpts']), 'checkpoint dir': f'`{ckdir}` (not retrieved)', 'seed': 717}) + '\n\n'
         + rc.MONITOR_DOC
-        + 'Weights: ΔW/W0 = ||W - W0|| / ||W0|| per group (W0 = Instruct); step move = ||one step\'s ΔW|| / ||W||, on the monitor step.\n\n'
+        + 'Weights: ΔW/W0 = ||W - W0|| / ||W0|| per group (W0 = Instruct); dist to Base = ||W - W_base|| / ||W0 - W_base|| (1 = Instruct, 0 = Base); step move = ||one step\'s ΔW|| / ||W||, on the monitor step.\n\n'
         'TODO validate (55%): KL gap closed and calibrated KL gap closed exceed run-plain-shuf at the same targets (56.0% KL at 1M, 55.0% at 4M).\n\n'
         'SHOULD [training objective]: held-out Dolma NLL falls below Instruct\'s and stays down. ELSE the LR is too high for full fine-tuning.\n\n'
-        'SHOULD [Kahan-compensated bf16]: step move (of the stored bf16 weights) falls with lr but stays > 0 up to the last row. ELSE updates are lost to rounding.')
+        + ('SHOULD [decoupled decay]: with shrink > 0, norm/W0 of trunk and lm_head falls below the shrink-0 run. ELSE the decay is not applied.\n\n' if shrink else '')
+        + 'SHOULD [Kahan-compensated bf16]: step move (of the stored bf16 weights) falls with lr but stays > 0 up to the last row. ELSE updates are lost to rounding.')
     if not (out/'timing.tsv').exists(): train(out, ckdir, log, lr, wd, schedule)
     score(out, ckdir, log)
     shutil.rmtree(ckdir)  # 14.6 GB each; scores, monitor and demo are the record
@@ -111,7 +118,7 @@ def train(out, ckdir, log, peak, wd, schedule):
     probe = rc.probe_set(dev)
     base = cfg['load_base']().to(dev).eval()
     for p in base.parameters(): p.requires_grad_(False)
-    mb = rc.monitor(base, probe, reference=True); del base
+    mb = rc.monitor(base, probe, reference=True); wb = {n: p.detach().to('cpu', torch.bfloat16, copy=True) for n, p in base.named_parameters()}; del base
     if dev == 'cuda': torch.cuda.empty_cache()
     m0 = rc.monitor(model, probe); kl0, kl0_t = m0['kl'], m0['kl_t']
     log(f'\nMonitor at 0: Instruct KL to Base {kl0:.4f} at T=1, {kl0_t:.4f} at its T*={m0["t"]}; Fisher trace Instruct {m0["fisher"]:.4g}, '
@@ -124,8 +131,8 @@ def train(out, ckdir, log, peak, wd, schedule):
     counted, start, pending, win, wrows = 0, time.monotonic(), list(cfg['ckpts']), rc.Window(), []
     log(f'\n\n## train -> about {steps} steps\n\n'
         '| targets (M) | KL gap closed↑ | calibrated KL gap closed↑ | T* | Dolma NLL↓ | train NLL↓ | lr | grad norm mean | grad norm max | clipped | '
-        'Fisher trace | step move trunk | ΔW/W0 trunk | ΔW/W0 lm_head | targets/s | peak GiB |\n'
-        '|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
+        'Fisher trace | step move trunk | ΔW/W0 trunk | dist to Base trunk↓ | dist to Base lm_head↓ | targets/s | peak GiB |\n'
+        '|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
     for step, row in enumerate(range(0, len(x), rc.ROWS_PER_STEP), 1):
         rows = order[row:min(row+rc.ROWS_PER_STEP, len(x))]; n = int(mask[rows].sum()); step_nll = 0.
         for ids, keep in zip(x[rows], mask[rows], strict=True):
@@ -137,12 +144,12 @@ def train(out, ckdir, log, peak, wd, schedule):
         lr = lr_at(step, peak, max(steps, WARMUP+1), schedule); mon = step % cfg['mon_every'] == 0 or step == steps
         moved = adamw_kahan(named, state, lr, step, wd, measure=mon); counted += n
         if mon:
-            m = rc.monitor(model, probe); ws = weight_stats(named, w0); tn, gm, gx, clip = win.row()
+            m = rc.monitor(model, probe); ws = weight_stats(named, w0, wb); tn, gm, gx, clip = win.row()
             mem = torch.cuda.max_memory_allocated()/2**30 if dev == 'cuda' else 0
             mv = {k: math.sqrt(moved[k] / (ws[k][1]**2 * ws[k][2])) for k in ws}  # ||ΔW_step|| / ||W||
             log(f'| {counted/1e6:.2f} | {1-m["kl"]/kl0:.1%} | {1-m["kl_t"]/kl0_t:.1%} | {m["t"]} | {m["nll"]:.4f} | {tn:.4f} | {lr:.2g} | {gm:.3f} | {gx:.3f} | {clip:.0%} | '
-                f'{m["fisher"]:.4g} | {mv["trunk"]:.2e} | {ws["trunk"][0]:.4f} | {ws["lm_head"][0]:.4f} | {counted/(time.monotonic()-start):.0f} | {mem:.1f} |')
-            wrows.append((counted, lr, *[v for k in GROUPS for v in (mv[k], ws[k][0], ws[k][1])]))
+                f'{m["fisher"]:.4g} | {mv["trunk"]:.2e} | {ws["trunk"][0]:.4f} | {ws["trunk"][3]:.4f} | {ws["lm_head"][3]:.4f} | {counted/(time.monotonic()-start):.0f} | {mem:.1f} |')
+            wrows.append((counted, lr, *[v for k in GROUPS for v in (mv[k], ws[k][0], ws[k][1], ws[k][3])]))
             with (out/'monitor.tsv').open('a') as f: print(step, counted, m['kl'], m['fisher'], float('nan'), float('nan'), m['nll'], m['kl_t'], m['t'], tn, gm, gx, clip, lr, sep='\t', file=f)
         if pending and counted >= pending[0]:
             if dev == 'cuda': torch.cuda.synchronize()
@@ -151,12 +158,12 @@ def train(out, ckdir, log, peak, wd, schedule):
         if not pending: break
     assert counted >= cfg['ckpts'][-1]
     log(f'\nTrained {counted:,} targets in {time.monotonic()-start:.0f} s.\n\n### weights by group\n\n'
-        '| targets (M) | lr | ' + ' | '.join(f'{k} step move | {k} ΔW/W0 | {k} norm/W0' for k in GROUPS) + ' |\n|---:|---:|' + '---:|' * 3 * len(GROUPS) + '\n'
-        + '\n'.join(f'| {r[0]/1e6:.2f} | {r[1]:.2g} | ' + ' | '.join(f'{v:.3e}' if i % 3 == 0 else f'{v:.4f}' for i, v in enumerate(r[2:])) + ' |' for r in wrows)
+        '| targets (M) | lr | ' + ' | '.join(f'{k} step move | {k} ΔW/W0 | {k} norm/W0 | {k} dist to Base↓' for k in GROUPS) + ' |\n|---:|---:|' + '---:|' * 4 * len(GROUPS) + '\n'
+        + '\n'.join(f'| {r[0]/1e6:.2f} | {r[1]:.2g} | ' + ' | '.join(f'{v:.3e}' if i % 4 == 0 else f'{v:.4f}' for i, v in enumerate(r[2:])) + ' |' for r in wrows)
         + '\n\nInstruct -> Base, for scale: ΔW/W0 ≈ 0.26 in block matrices, 0.47 lm_head, 0.03 embeddings and norm gains (outputs/olmo/geometry.tsv).')
     with (out/'weights.tsv').open('w') as f:
-        csv.writer(f, delimiter='\t', lineterminator='\n').writerows([('targets', 'lr', *[f'{k}_{q}' for k in GROUPS for q in ('step_move', 'dW_W0', 'norm_W0')]), *wrows])
-    del model, state, w0
+        csv.writer(f, delimiter='\t', lineterminator='\n').writerows([('targets', 'lr', *[f'{k}_{q}' for k in GROUPS for q in ('step_move', 'dW_W0', 'norm_W0', 'dist_base')]), *wrows])
+    del model, state, w0, wb
     if dev == 'cuda': torch.cuda.empty_cache()
 
 
@@ -181,7 +188,7 @@ def score(out, ckdir, log):
 
 
 if __name__ == '__main__':
-    cli = argparse.ArgumentParser(); cli.add_argument('--lr', type=float, default=1e-5); cli.add_argument('--wd', type=float, default=0.)
+    cli = argparse.ArgumentParser(); cli.add_argument('--lr', type=float, default=1e-5); cli.add_argument('--shrink', type=float, default=0., help='weight decay sized to shrink weights by this fraction over the run if unopposed')
     cli.add_argument('--max-targets', type=int, default=4_000_000); cli.add_argument('--smoke', action='store_true')
     cli.add_argument('--schedule', choices=['cosine', 'constant'], default='cosine')
-    a = cli.parse_args(); main(a.lr, a.wd, a.max_targets, a.smoke, a.schedule)
+    a = cli.parse_args(); main(a.lr, a.shrink, a.max_targets, a.smoke, a.schedule)
