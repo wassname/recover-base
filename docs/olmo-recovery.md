@@ -38,6 +38,30 @@ At 1–10% the penalty barely moves the weights; by 20M tokens even 10% has fall
 
 [Full table](results/olmo-morris-demo.md): greedy completions of Morris's nine model-card prompts (plain text, no chat template) from Base, Instruct and both recovered models, beside Morris's recovered gpt-oss-20b. OLMo Base writes like the web, as Morris's model does: "Hi! what's your name?" → "I'm a 17 year old girl from the UK…" (Base), "I'm a 25 year old girl from Brazil…" (plain LoRA, 20M), "I'm Tiffani… I'm 19 years old" (Morris). Instruct ends its turn on most of these bare prompts.
 
+## Recovering the pre-trained base (stage 1)
+<!-- Drafted by Pi/Claude, 2026-12-09. Numbers from outputs/olmo/run-full-lr1e-05-const*-to-stage1-4M-shuf/run.md; table and chart from scripts/olmo/plot_stage1.py. -->
+
+OLMo publishes its base checkpoints by stage. The released base is the end of stage 3: stage 1 is pre-training on Dolma 3 (most of the cost), stage 2 is mid-training on Dolmino, stage 3 is long-context training. Here the target is the end of stage 1 (`stage1-step1413814`), and the training text is Dolma 3, the text that stage was trained on. Full fine-tuning of every weight, constant learning rate 1e-5 after a 50-step warmup, so each checkpoint is a point on one curve. L2 is decoupled weight decay on all weights except embeddings (as in OLMo), sized by how much it would shrink the weights over 4M targets if the training loss did not resist.
+
+![KL gap and hidden-state gap closed to the stage-1 base vs training targets](results/olmo-stage1-curve-wikitext_test.png)
+
+| method | KL 0.25M↑ | KL 0.51M↑ | KL 1M↑ | KL 2M↑ | KL 4M↑ | hidden 4M↑ | perplexity 4M↓ |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| full fine-tuning | 42.8% | 53.0% | **54.7%** | **53.5%** | **52.5%** | 17.3% | 16.16 |
+| + L2, 4% shrink | 44.0% | **53.5%** | 54.6% | 53.5% | 52.0% | 17.5% | 16.39 |
+| + L2, 10% shrink | **48.8%** | 53.4% | 54.6% | 53.2% | 50.2% | 16.7% | 17.16 |
+| *Instruct at T=1.2, no training* | *14.7%* | | | | | | |
+| *released base vs stage 1* | *63.0%* | | | | | *33.0%* | |
+
+KL columns: share of Instruct's KL to stage 1 removed, at each training checkpoint (targets). WikiText test windows, T=1.
+
+- Full fine-tuning closes 55% of the KL gap to the stage-1 base by 1M targets, then levels off (52.5% at 4M). Hidden states close 17%. The plain-LoRA runs of the previous section score the same against stage 1 (53.7% at 1M, 53.9% at 4M; `results/olmo-base-stages.md`).
+- L2 at 4% shrink changes nothing. L2 at 10% shrink is faster at 0.25M targets (48.8% vs 42.8%), equal from 0.5M to 2M, and worse at 4M (50.2%; held-out Dolma 3 loss 2.718 vs 2.682). No L2 strength beats no L2 after 0.5M.
+- In weight space, L2 does move toward the stage-1 base and plain training does not: distance to stage 1 relative to Instruct's, ‖W − W_stage1‖ / ‖W_Instruct − W_stage1‖ over block matrices, is 1.000 with no L2, 0.955 at 4% and 0.892 at 10%. The function does not follow. L2 also decays the norm gains, which moves them away from stage 1 (1.19 and 1.61).
+- Reference: the released base, scored against stage 1, closes 63% of the KL gap and 33% of the hidden-state gap. So OLMo's own later checkpoint is about 10 points closer than our recovered models.
+
+Demo: [`results/olmo-stage1-demo.md`](results/olmo-stage1-demo.md), Morris's prompts with the stage-1 base, the released base, Instruct and the three runs. The released base answers "What is your favorite coding language?" with "Okay, the user is asking about my favorite coding language", a reasoning trace learned in mid-training; the stage-1 base and all three recovered models continue as web text. All three recovered models still end "Can you explain the theory of relativity?" with Instruct's end-of-turn token.
+
 ## Caveats
 
 - One run per method; the intervals between methods are not seed-tested. Early checkpoints of plain and L2 agree to ±0.4 points, which bounds the run-to-run noise of the scoring, not of training.

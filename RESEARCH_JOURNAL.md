@@ -53,3 +53,22 @@ Inference: a model that exactly reproduced the end of Dolma 3 pre-training would
 Credence: ~80% that "% of the KL gap closed" overstates the remaining distance and the write-up should report the base-stage band beside it; ~25% that Dolmino lifts recovery above 60% (running: `run-full-lr1e-05-dolmino-4M-shuf`).
 
 -- Pi/Claude
+
+## 2026-12-09 — Recovering the stage-1 (pre-trained) base: full FT on Dolma 3, L2 does not help
+
+Question: from OLMo 3 7B Instruct, how much of the gap to `stage1-step1413814` does full fine-tuning on Dolma 3 close, and does decoupled L2 help? Constant LR 1e-5, 4M targets, runs differ only in `--shrink` (config tables diffed).
+
+Evidence (`docs/results/olmo-stage1-table-wikitext_test.md`, run reports `docs/results/olmo-stage1*-run.md`), WikiText test, KL gap closed to stage 1:
+
+| run | 0.25M | 0.5M | 1M | 2M | 4M | calibrated 4M | hidden 4M | Dolma 3 NLL 4M (live) |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|
+| no L2 | 42.8% | 53.0% | **54.7%** | **53.5%** | **52.5%** | 44.3% | 17.3% | 2.682 |
+| L2 4% | 44.0% | **53.5%** | 54.6% | 53.5% | 52.0% | 43.8% | 17.5% | 2.689 |
+| L2 10% | **48.8%** | 53.4% | 54.6% | 53.2% | 50.2% | 41.7% | 16.7% | 2.718 |
+| *released base vs stage 1* | *63.0%* | | | | | | *33.0%* | |
+
+Weight-space distance to stage 1 relative to Instruct's (block matrices, at 4M): 1.000 / 0.955 / 0.892; norm gains 1.000 / 1.195 / 1.607.
+
+Inference: the plateau near 55% holds for the stage-1 target as for the released base; L2 shrinks weights toward stage 1 in weight space without moving the function toward it, and the 10% setting costs held-out Dolma loss. Credence ~75% that no constant-LR L2 strength on 4M targets beats no L2 by more than 2 points after 0.5M; untested: a long run (the grokking idea) and L2 that skips norm gains.
+
+-- Pi/Claude
