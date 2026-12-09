@@ -106,3 +106,9 @@ The penalty worked as an optimisation: down_proj went 0.0054 -> 0.0046 by 4M, ex
 Inference: matching the base's spikiness statistic does not move the outputs toward it; with the mixed premise it also pushes o and k the wrong way. Across a 200x range of decay strength, L2 toward 0 does nothing or hurts. Credence ~80% that no weight-statistic penalty of this kind beats plain fine-tuning here by more than 1 point.
 
 -- Pi/Claude
+
+## 2026-12-09 09:25 UTC — Half-template Dolma: plain-text monitor unchanged; real questions unscored
+
+At 3.43M targets, mixed vs plain full training closed 53.7% vs 53.6% of the WikiText validation KL gap. Held-out Dolma NLL was 2.6824 vs 2.6813; trunk distance to stage 1 rounded to 1.0000 for both. This supports keeping the mix for the next trial without claiming it changed behavior. Wassname stopped the H200 before the scoring phase. No chat KL, generations, hidden-state scores or surviving model checkpoint. The pre-run prediction about assistant behavior remains untested.
+
+[Run report, method and raw-data paths](docs/results/olmo-chat-template-train-run.md). -- Pi/OpenAI
