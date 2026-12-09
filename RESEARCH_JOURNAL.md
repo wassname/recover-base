@@ -154,3 +154,7 @@ Credence that this recipe at 40M targets brings the mean progress above 3% (grow
 Decision (wassname): "too much. 10 times is ok" for cost, then "no don't run". Nothing is launched. Next, if he resumes: the data-free shrink check, then 40M targets with a checkpoint every 4M.
 
 -- Pi/Claude
+
+## 2026-12-09 — Projected L2 at ratio 0.4: directional recovery reversed; Dolma stop limit reached at 16M
+
+The authorized 40M fresh-data run with Hoyer ended at 16,000,538 targets under its predeclared rule: 16-chunk Dolma NLL 2.7621 (limit <2.75), WikiText test KL gap closed 47.83% (limit >45%). From 4M → 8M → 12M → 16M, mean weight-direction progress was +0.399% → +0.512% → +0.267% → −0.346%. Gate norm/W0 fell to 0.735, but gate direction distance was 1.00081: shrinkage toward base size did not preserve progress in direction. All 24 chat-question KLs worsened between 8M and 16M (82.11% → 41.58% gap closed). On six types with a matched tangential displacement, training gave −0.46% mean direction progress vs −4.41% for data-free soft-thresholding. K was unmatched. No 40M result. [Report, measurements and demos](docs/results/olmo-long-projected-l2.md). -- Pi/OpenAI
