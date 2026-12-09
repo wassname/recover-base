@@ -23,12 +23,13 @@ MODELS = {"Qwen/Qwen3-4B": "1cfa9a7208912126459214e8b04321603b3df60c",
           "Qwen/Qwen3-4B-Base": "906bfd4b4dc7f14ee4320094d8b41684abff8539",
           "allenai/Olmo-3-1025-7B": "a81bae42db3975be1671e27b9c9a56da1a9f980f",
           "allenai/Olmo-3-7B-Instruct": "6e5971d9eba42665f5bd5a0fcf047f299ce1dccc"}
+OLMO_STAGES = ["373bad25002f1624757a73235c5ca844c6375c25", "c3c800dc900f3fecc112e8cd6b2a13edabc096e1"]  # Olmo-3-1025-7B ends of stage 1 and 2
 
 
 def _run(cmd: str) -> int:
     os.environ.update(HF_HOME="/cache/hf", TOKENIZERS_PARALLELISM="false", PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")
     from huggingface_hub import snapshot_download
-    for repo, rev in MODELS.items():
+    for repo, rev in [*MODELS.items(), *[("allenai/Olmo-3-1025-7B", r) for r in OLMO_STAGES]]:
         snapshot_download(repo, revision=rev)
     Path("/cache/outputs").mkdir(exist_ok=True)
     if not Path("/work/outputs").exists():
