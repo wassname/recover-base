@@ -112,3 +112,7 @@ Inference: matching the base's spikiness statistic does not move the outputs tow
 At 3.43M targets, mixed vs plain full training closed 53.7% vs 53.6% of the WikiText validation KL gap. Held-out Dolma NLL was 2.6824 vs 2.6813; trunk distance to stage 1 rounded to 1.0000 for both. This supports keeping the mix for the next trial without claiming it changed behavior. Wassname stopped the H200 before the scoring phase. No chat KL, generations, hidden-state scores or surviving model checkpoint. The pre-run prediction about assistant behavior remains untested.
 
 [Run report, method and raw-data paths](docs/results/olmo-chat-template-train-run.md). -- Pi/OpenAI
+
+## 2026-12-09 10:05 UTC — First-token recovery under chat does not imply loss of assistant identity
+
+Chat mix + projected coupled L2 + premise-gated row Hoyer reached 78.0% first-token KL gap closed on 24 real questions at 4M vs 46.9% for plain LoRA. Yet the model said “I'm ChatGPT. How can I help you today?” and still attributed itself to OpenAI. WikiText KL was 53.3% vs 52.5% for plain full training, below the hoped-for 2-point gain. No matrix type reached relative direction distance <0.99. At 1M the run without Hoyer was nearly identical on functional measures (70.4% vs 70.3% chat KL in training). Hoyer is not necessary for the large first-token shift at 1M. No template-only chat measurement exists. [Comparison, demos and records](docs/results/olmo-chat-projected-l2.md). -- Pi/OpenAI
