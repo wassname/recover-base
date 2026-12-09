@@ -1,6 +1,19 @@
 # Recovering a base model from a chat model
 <!-- Drafted by Claude (Opus) for wassname, 2026-12-06, revising the earlier Pi/OpenAI draft. -->
 
+## Why recover the base: what each training stage cost
+<!-- Drafted by Pi/Claude from wassname's diagram, 2026-12-09. -->
+
+| stage | H100 GPU-hours | cost at $2/H100-hour |
+|:--|--:|--:|
+| pre-training (5.5T+ tokens) | ~977,000 | ~$1.95M |
+| mid-training (2 × 100B tokens, Dolmino) | ~37,000 | ~$74K |
+| long-context extension | ~25,000 | ~$49K |
+| post-training (SFT, DPO, RL; whole cluster) | ≤ ~221,000 | ≤ ~$440K |
+| *recovery here: full fine-tuning, 4M Dolma 3 tokens* | *~0.4 (one H200)* | *~$2* |
+
+OLMo 3 **32B**, from the wall-clock times in the OLMo 3 report §2.4 ([`docs/sources/olmo/olmo3-report.md`](docs/sources/olmo/olmo3-report.md)): pre-training 9.5 days on 512 GPUs then 35 days on 1,024; mid-training 1.5 days on 2 × 512; long context about 1 day on 1,024; post-training about 9 days, assumed here to use the whole 1,024-GPU cluster (an upper bound). The report prices the total at $2.75M. The 7B costs less, in about the same proportions. Pre-training is most of the cost, which is why the pre-trained base is the target.
+
 ## OLMo 3 7B: training Instruct on its own pre-training text
 <!-- Drafted by Pi/Claude, 2026-12-08. -->
 
