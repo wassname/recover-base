@@ -38,17 +38,18 @@ def main(root, out, split):
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharex=True)
     for ax, col, title, ref in [(axes[0], 1, 'KL gap closed to stage 1', rel_kl), (axes[1], 2, 'hidden-state gap closed to stage 1', rel_h)]:
         for label, color, pts, *_ in runs:
-            ax.plot([max(p[0], 1e5) for p in pts], [p[col] for p in pts], 'o-', color=color, label=label, lw=2, ms=4)
+            ax.plot([p[0] for p in pts[1:]], [p[col] for p in pts[1:]], 'o-', color=color, label=label, lw=2, ms=4)
+        ax.plot([1.2e5], [0], 'kx', ms=7); ax.text(1.3e5, 0.01, 'Instruct (no training)', fontsize=8, va='bottom')
         ax.axhline(ref, color='0.35', ls='--', lw=1)
         ax.text(1.05e5, ref, ' released base (after mid-training) vs stage 1', va='bottom', fontsize=8, color='0.35')
         if col == 1:
             t_gap, t = runs[0][3], runs[0][4]
-            ax.axhline(t_gap, color='0.6', ls=':', lw=1); ax.text(1.05e5, t_gap, f' Instruct at T={t:g}, no training', va='bottom', fontsize=8, color='0.5')
+            ax.axhline(t_gap, color='0.6', ls=':', lw=1); ax.text(1.05e5, t_gap, f' Instruct with temperature {t:g}, no training', va='bottom', fontsize=8, color='0.5')
         lo = min(0, *(p[col] for _, _, pts, *_ in runs for p in pts))
         ax.set_xscale('log'); ax.set_xlim(1e5, 5e6); ax.set_ylim(lo - .02, 1)
         ax.yaxis.set_major_formatter(PercentFormatter(1.0)); ax.set_title(title, fontsize=11)
-        ax.set_xlabel('Dolma 3 training targets (Instruct plotted at 1e5)'); ax.grid(alpha=.25); ax.spines[['top', 'right']].set_visible(False)
-    axes[0].legend(frameon=False, fontsize=9, loc='lower right')
+        ax.set_xlabel('Dolma 3 training targets (log scale)'); ax.grid(alpha=.25); ax.spines[['top', 'right']].set_visible(False)
+    axes[0].legend(frameon=False, fontsize=9, loc='lower right'); axes[1].legend(frameon=False, fontsize=9, loc='upper right')
     fig.suptitle(f'OLMo 3 7B Instruct -> pre-trained base (stage 1): full fine-tuning on Dolma 3, constant LR 1e-5, {split.replace("_", " ")}', fontsize=11)
     fig.tight_layout(); png = out/f'olmo-stage1-curve-{split}.png'; fig.savefig(png, dpi=150)
     ticks = [p[0] for p in runs[0][2][1:]]
