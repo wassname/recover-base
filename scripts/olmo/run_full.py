@@ -92,7 +92,8 @@ PROJECTED = set(SPIKE_KINDS) - {'gate_proj'}
 def hoyer_rows(p):
     s = torch.linalg.vector_norm(p, dim=1, dtype=torch.float32); a = s.sum(); b = s.square().sum()
     h = a.square()/(s.numel()*b)
-    return h, 2*h*(1/(a*s)-1/b), s  # dH/dW = row multiplier times W; initialized rows are nonzero
+    inv_s = torch.where(s == 0, 0., s.reciprocal())  # zero subgradient of the Euclidean norm at a zero row
+    return h, 2*h*(inv_s/a-1/b), s
 
 
 @torch.no_grad()
@@ -118,7 +119,11 @@ def coupled_l2(matrices, ratio, coeff, measure, active=(), hcoeff=None):
             wn, gn = norm(weights), norm([p.grad for p in weights]); hn = norm([d*s for _,d,s in terms]) if terms else 0.
             if kind not in coeff:
                 coeff[kind] = ratio * gn / wn
-                if terms: hcoeff[kind] = 0.1 * gn / hn
+                if terms:
+                    zero = torch.stack([(s == 0).sum() for _,_,s in terms]).sum().item()
+                    print(f'Hoyer calibration {kind}: {zero} zero-norm rows; ||grad H||={hn:.5g}', flush=True)
+                    assert math.isfinite(hn) and hn > 0, (kind, hn, zero)
+                    hcoeff[kind] = 0.1 * gn / hn
             l2r = coeff[kind]*wn/gn; hr = hcoeff[kind]*hn/gn if terms else 0.
             readings[kind] = (l2r, hr, math.hypot(l2r,hr))  # radial and tangent penalty gradients are orthogonal
         for p in weights: p.grad.add_(p, alpha=coeff[kind])
