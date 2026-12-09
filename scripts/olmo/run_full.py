@@ -76,18 +76,48 @@ def weight_stats(named, w0, wb):
     return {k: (math.sqrt(d2[k]/n2[k]), math.sqrt(w2[k]/n2[k]), n2[k], math.sqrt(b2[k]/b02[k]) if b02[k] else float('nan')) for k in n2}  # nan: group identical in Base and Instruct (smoke norms)
 
 
+SPIKE_KINDS = ('q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj')
+
+
+def spike_matrices(named):
+    return [(n, p) for n, p in named if p.ndim == 2 and n.split('.')[-2] in SPIKE_KINDS]
+
+
+def spike(W, v):
+    """Scale-free spikiness of one matrix, differentiable in W: log sigma_1^2 - log ||W||_F^2 (log inverse stable rank).
+    v is the current estimate of the top right-singular vector (detached), refined by one power iteration per call."""
+    Wf = W.float(); u = Wf @ v
+    with torch.no_grad(): v_new = Wf.T @ u; v_new /= v_new.norm()
+    return u.square().sum().log() - Wf.square().sum().log(), v_new
+
+
+@torch.no_grad()
+def row_kurtosis(W):
+    """Scale-free: kurtosis over rows of the per-row RMS (He et al. 2024's outlier statistic, on weights)."""
+    r = W.float().square().mean(1)
+    return (r.square().mean() / r.mean().square()).item()
+
+
+@torch.no_grad()
+def spike_table(named, vs):
+    """Median over layers, per matrix type, of exp(spike) = sigma_1^2/||W||_F^2 and of row kurtosis."""
+    out = collections.defaultdict(list)
+    for n, p in spike_matrices(named): out[n.split('.')[-2]].append((math.exp(spike(p, vs[n])[0].item()), row_kurtosis(p)))
+    return {k: tuple(float(np.median([r[i] for r in v])) for i in range(2)) for k, v in out.items()}
+
+
 def lr_at(step, peak, steps, schedule):
     if step <= WARMUP or schedule == 'constant': return peak * min(1., step / WARMUP)
     return peak * 0.5 * (1 + math.cos(math.pi * min(1., (step - WARMUP) / (steps - WARMUP))))
 
 
-def main(lr, shrink, max_targets, smoke, schedule, data, target):
+def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale):
     if smoke: rc.setup_smoke(); globals()['WARMUP'] = 2
     else:
         if data: rc.CFG['data'] = Path(data)
         rc.CFG['load_base'] = lambda: load(BASE, STAGES[target])  # the reference every gap is measured to
     cfg = rc.CFG; cfg['ckpts'] = tuple(c for c in cfg['ckpts'] if c <= max_targets) if not smoke else cfg['ckpts']
-    name = f'run-full-lr{lr:g}' + ('-const' if schedule == 'constant' else '') + (f'-shrink{shrink:g}' if shrink else '') + (f'-{Path(data).name.split("-")[-1]}' if data else '') + ('' if target == 'main' else f'-to-{target}') + f'-{max_targets//10**6}M-shuf'
+    name = f'run-full-lr{lr:g}' + ('-const' if schedule == 'constant' else '') + (f'-shrink{shrink:g}' if shrink else '') + (f'-{Path(data).name.split("-")[-1]}' if data else '') + ('' if target == 'main' else f'-to-{target}') + (f'-spike{spike_scale:g}' if spike_scale else '') + f'-{max_targets//10**6}M-shuf'
     out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / name; out.mkdir(parents=True, exist_ok=True)
     ckdir = Path(os.environ.get('CKPT_ROOT', out.parent / 'ckpt')) / name; torch.manual_seed(717)  # Modal: local disk, not the Volume
     def log(s):
@@ -102,6 +132,7 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target):
             'trained': 'every weight: blocks, lm_head, embeddings, norm gains', 'precision': 'bf16 weights, grads and Adam moments; Kahan-compensated weight updates (bf16 buffer)',
             'optimizer': f'AdamW peak lr {lr:g}, betas {BETAS}, grad clip 1.0',
             'weight decay': f'{wd:.4g} decoupled, on block matrices and lm_head (not embeddings or norm gains); alone it would shrink them by {shrink:.1%} over the run (sum of lr {sum_lr:.4g})',
+            'spike penalty': (f'lambda x sum over block matrices of log(sigma_1^2 / ||W||_F^2), in the loss; lambda fixed at step 1 so its gradient is {spike_scale:g} x the NLL gradient' if spike_scale else 'none'),
             'schedule': f'{WARMUP}-step linear warmup, then ' + ('constant' if schedule == 'constant' else f'cosine to 0 at {cfg["ckpts"][-1]/1e6:g}M targets'),
             'reference ("Base" in every gap)': f'allenai/Olmo-3-1025-7B, {target} ({STAGES[target][:8]})', 'training data': f'`{cfg["data"]}/train.npy`', 'batch': f'{rc.ROWS_PER_STEP} x 2048-token rows per step', 'row order': 'shuffled (seed 717), as run-plain-shuf',
             'checkpoints (targets)': ', '.join(f'{c/1e6:g}M' for c in cfg['ckpts']), 'checkpoint dir': f'`{ckdir}` (not retrieved)', 'seed': 717}) + '\n\n'
@@ -113,12 +144,12 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target):
         'SHOULD [training objective]: held-out Dolma NLL falls below Instruct\'s and stays down. ELSE the LR is too high for full fine-tuning.\n\n'
         + ('SHOULD [decoupled decay]: with shrink > 0, norm/W0 of trunk and lm_head falls below the shrink-0 run. ELSE the decay is not applied.\n\n' if shrink else '')
         + 'SHOULD [Kahan-compensated bf16]: step move (of the stored bf16 weights) falls with lr but stays > 0 up to the last row. ELSE updates are lost to rounding.')
-    if not (out/'timing.tsv').exists(): train(out, ckdir, log, lr, wd, schedule)
+    if not (out/'timing.tsv').exists(): train(out, ckdir, log, lr, wd, schedule, spike_scale)
     score(out, ckdir, log)
     shutil.rmtree(ckdir)  # 14.6 GB each; scores, monitor and demo are the record
 
 
-def train(out, ckdir, log, peak, wd, schedule):
+def train(out, ckdir, log, peak, wd, schedule, spike_scale):
     cfg = rc.CFG; dev = cfg['device']; data = cfg['data']
     x, mask = (np.load(data/p, mmap_mode='r') for p in ('train.npy', 'targets.npy')); assert mask.sum() == cfg['targets']
     model = cfg['load_chat']().to(dev, torch.bfloat16); named = [(n, p) for n, p in model.named_parameters()]
@@ -130,9 +161,19 @@ def train(out, ckdir, log, peak, wd, schedule):
     probe = rc.probe_set(dev)
     base = cfg['load_base']().to(dev).eval()
     for p in base.parameters(): p.requires_grad_(False)
-    mb = rc.monitor(base, probe, reference=True); wb = {n: p.detach().to('cpu', torch.bfloat16, copy=True) for n, p in base.named_parameters()}; del base
+    mb = rc.monitor(base, probe, reference=True); wb = {n: p.detach().to('cpu', torch.bfloat16, copy=True) for n, p in base.named_parameters()}
+    def top_v(W):  # top right-singular vector by 30 power iterations
+        v = torch.randn(W.shape[1], device=W.device); v /= v.norm()
+        for _ in range(30): v = W.float().T @ (W.float() @ v); v /= v.norm()
+        return v
+    bnamed = list(base.named_parameters()); sb = spike_table(bnamed, {n: top_v(p) for n, p in spike_matrices(bnamed)}); del base, bnamed
     if dev == 'cuda': torch.cuda.empty_cache()
     m0 = rc.monitor(model, probe); kl0, kl0_t = m0['kl'], m0['kl_t']
+    vs = {n: top_v(p.detach()) for n, p in spike_matrices(named)}; s0 = spike_table(named, vs)
+    log('\nSpikiness at step 0 (median over layers; both scale-free): sigma_1^2/||W||_F^2 and row kurtosis.\n\n'
+        '| matrix | Instruct sigma_1^2/F^2 | Base sigma_1^2/F^2 | Instruct row kurtosis | Base row kurtosis |\n|:--|--:|--:|--:|--:|\n'
+        + '\n'.join(f'| {k} | {s0[k][0]:.4f} | {sb[k][0]:.4f} | {s0[k][1]:.3f} | {sb[k][1]:.3f} |' for k in SPIKE_KINDS)
+        + '\n\nSHOULD [premise of the spike penalty]: Instruct > Base in sigma_1^2/||W||_F^2 for most matrix types. ELSE pushing it down has no reason to move toward Base.')
     log(f'\nMonitor at 0: Instruct KL to Base {kl0:.4f} at T=1, {kl0_t:.4f} at its T*={m0["t"]}; Fisher trace Instruct {m0["fisher"]:.4g}, '
         f'Base {mb["fisher"]:.4g}; held-out Dolma NLL Instruct {m0["nll"]:.4f}, Base {mb["nll"]:.4f}.')
     if dev == 'cuda': model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
@@ -143,8 +184,9 @@ def train(out, ckdir, log, peak, wd, schedule):
     counted, start, pending, win, wrows = 0, time.monotonic(), list(cfg['ckpts']), rc.Window(), []
     log(f'\n\n## train -> about {steps} steps\n\n'
         '| targets (M) | KL gap closed↑ | calibrated KL gap closed↑ | T* | Dolma NLL↓ | train NLL↓ | lr | grad norm mean | grad norm max | clipped | '
-        'Fisher trace | step move trunk | ΔW/W0 trunk | dist to Base trunk↓ | dist to Base lm_head↓ | targets/s | peak GiB |\n'
-        '|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
+        'Fisher trace | step move trunk | ΔW/W0 trunk | dist to Base trunk↓ | dist to Base lm_head↓ | sigma_1^2/F^2 down_proj | penalty/NLL gradient | targets/s | peak GiB |\n'
+        '|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
+    notes, pen_ratio = [], float('nan')
     for step, row in enumerate(range(0, len(x), rc.ROWS_PER_STEP), 1):
         rows = order[row:min(row+rc.ROWS_PER_STEP, len(x))]; n = int(mask[rows].sum()); step_nll = 0.
         for ids, keep in zip(x[rows], mask[rows], strict=True):
@@ -152,15 +194,28 @@ def train(out, ckdir, log, peak, wd, schedule):
             h = trunk(input_ids=a[None], use_cache=False).last_hidden_state[0,:-1]
             loss = sum(checkpoint(token_loss, h[i:i+256], y[i:i+256], use_reentrant=False) for i in range(0, len(y), 256))
             (loss/n).backward(); step_nll += loss.item()
+        if spike_scale:  # penalty gradient added straight into .grad, one matrix at a time
+            nll_n = torch.nn.utils.get_total_norm([p.grad for _, p in named]).item(); pen_sq = 0.
+            if step == 1: grads = {}
+            for name, p in spike_matrices(named):
+                val, vs[name] = spike(p, vs[name]); g, = torch.autograd.grad(val, p)
+                pen_sq += g.float().square().sum().item()
+                if step == 1: grads[name] = g
+                else: p.grad.add_(lam * g)
+            if step == 1:
+                lam = spike_scale * nll_n / math.sqrt(pen_sq)
+                for name, p in spike_matrices(named): p.grad.add_(lam * grads.pop(name))
+                notes = [f'<!-- spike penalty fixed at step 1: lambda = {lam:.4g} ({spike_scale:g} x matched; ||grad NLL|| {nll_n:.4g}, ||grad penalty/lambda|| {math.sqrt(pen_sq):.4g}) -->']
+            pen_ratio = lam * math.sqrt(pen_sq) / nll_n
         norm = torch.nn.utils.clip_grad_norm_([p for _, p in named], 1.0, error_if_nonfinite=True); win.add(step_nll, n, norm.item())
         lr = lr_at(step, peak, max(steps, WARMUP+1), schedule); mon = step % cfg['mon_every'] == 0 or step == steps
         moved = adamw_kahan(named, state, lr, step, wd, measure=mon); counted += n
         if mon:
-            m = rc.monitor(model, probe); ws = weight_stats(named, w0, wb); tn, gm, gx, clip = win.row()
+            m = rc.monitor(model, probe); ws = weight_stats(named, w0, wb); tn, gm, gx, clip = win.row(); st = spike_table(named, vs)
             mem = torch.cuda.max_memory_allocated()/2**30 if dev == 'cuda' else 0
             mv = {k: math.sqrt(moved[k] / (ws[k][1]**2 * ws[k][2])) for k in ws}  # ||ΔW_step|| / ||W||
             log(f'| {counted/1e6:.2f} | {1-m["kl"]/kl0:.1%} | {1-m["kl_t"]/kl0_t:.1%} | {m["t"]} | {m["nll"]:.4f} | {tn:.4f} | {lr:.2g} | {gm:.3f} | {gx:.3f} | {clip:.0%} | '
-                f'{m["fisher"]:.4g} | {mv["trunk"]:.2e} | {ws["trunk"][0]:.4f} | {ws["trunk"][3]:.4f} | {ws["lm_head"][3]:.4f} | {counted/(time.monotonic()-start):.0f} | {mem:.1f} |')
+                f'{m["fisher"]:.4g} | {mv["trunk"]:.2e} | {ws["trunk"][0]:.4f} | {ws["trunk"][3]:.4f} | {ws["lm_head"][3]:.4f} | {st["down_proj"][0]:.4f} | {pen_ratio:.3f} | {counted/(time.monotonic()-start):.0f} | {mem:.1f} |')
             wrows.append((counted, lr, *[v for k in GROUPS for v in (mv[k], ws[k][0], ws[k][1], ws[k][3])]))
             with (out/'monitor.tsv').open('a') as f: print(step, counted, m['kl'], m['fisher'], float('nan'), float('nan'), m['nll'], m['kl_t'], m['t'], tn, gm, gx, clip, lr, sep='\t', file=f)
         if pending and counted >= pending[0]:
@@ -169,6 +224,7 @@ def train(out, ckdir, log, peak, wd, schedule):
             with (out/'timing.tsv').open('a') as f: print(step, counted, f'{sec:.1f}', 1.0, sep='\t', file=f)
         if not pending: break
     assert counted >= cfg['ckpts'][-1]
+    log('\n' + '\n'.join(notes))
     log(f'\nTrained {counted:,} targets in {time.monotonic()-start:.0f} s.\n\n### weights by group\n\n'
         '| targets (M) | lr | ' + ' | '.join(f'{k} step move | {k} ΔW/W0 | {k} norm/W0 | {k} dist to Base↓' for k in GROUPS) + ' |\n|---:|---:|' + '---:|' * 4 * len(GROUPS) + '\n'
         + '\n'.join(f'| {r[0]/1e6:.2f} | {r[1]:.2g} | ' + ' | '.join(f'{v:.3e}' if i % 4 == 0 else f'{v:.4f}' for i, v in enumerate(r[2:])) + ' |' for r in wrows)
@@ -205,4 +261,5 @@ if __name__ == '__main__':
     cli.add_argument('--schedule', choices=['cosine', 'constant'], default='cosine')
     cli.add_argument('--data', default=None, help='data dir, e.g. outputs/olmo/data-dolmino; default Dolma 3 (outputs/olmo/data)')
     cli.add_argument('--target', choices=list(STAGES), default='main', help='reference base: stage1 = end of Dolma 3 pre-training, main = released base')
-    a = cli.parse_args(); main(a.lr, a.shrink, a.max_targets, a.smoke, a.schedule, a.data, a.target)
+    cli.add_argument('--spike-scale', type=float, default=0., help='spike penalty gradient / NLL gradient at step 1; 0 = off')
+    a = cli.parse_args(); main(a.lr, a.shrink, a.max_targets, a.smoke, a.schedule, a.data, a.target, a.spike_scale)
