@@ -51,7 +51,7 @@ def main(root, out, split):
         ax.set_xscale('log'); ax.set_xlim(1e5, 5e6); ax.set_ylim(lo - .02, 1)
         ax.yaxis.set_major_formatter(PercentFormatter(1.0)); ax.set_title(title, fontsize=11)
         ax.set_xlabel('Dolma 3 training targets (log scale)'); ax.grid(alpha=.25); ax.spines[['top', 'right']].set_visible(False)
-    axes[0].legend(frameon=False, fontsize=9, loc='lower right'); axes[1].legend(frameon=False, fontsize=9, loc='upper right')
+    axes[1].legend(frameon=False, fontsize=9, loc='upper right')
     fig.suptitle(f'OLMo 3 7B Instruct -> pre-trained base (stage 1): full fine-tuning on Dolma 3, constant LR 1e-5, {split.replace("_", " ")}', fontsize=11)
     fig.tight_layout(); png = out/f'olmo-stage1-curve-{split}.png'; fig.savefig(png, dpi=150)
     ticks = [p[0] for p in runs[0][2][1:]]
