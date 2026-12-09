@@ -38,6 +38,7 @@ from peft import PeftModel
 from transformers import AutoTokenizer
 from olmo.score_stages import STAGES
 from olmo.relative_sam import perturbed, sharpness
+from olmo.threshold_control import threshold_control
 from run_pilot import load
 
 WARMUP, BETAS, CHUNK = 50, (0.9, 0.95), 1 << 25  # CHUNK: elements per optimizer slice, bounds fp32 temporaries to ~0.13 GB each
@@ -246,26 +247,32 @@ def chat_check(out, log, get, timing, smoke):
 
 
 def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mixed=False, l2_ratio=0., bundle=False, project_only=False, sam=False):
+    long_run = max_targets == 40_000_000
+    if long_run: assert bundle and mixed and l2_ratio == 0.4 and data and not (shrink or sam or spike_scale or project_only)
     if sam: assert mixed and not (shrink or spike_scale or l2_ratio or project_only or bundle)
     assert not (project_only and bundle)
     if project_only: assert l2_ratio == 0.2
-    if bundle: assert l2_ratio == 0.2
+    if bundle: assert l2_ratio == (0.4 if long_run else 0.2)
     if l2_ratio: assert l2_ratio > 0 and mixed and not shrink and not spike_scale
     if smoke: rc.setup_smoke(); globals()['WARMUP'] = 2
     else:
         if data: rc.CFG['data'] = Path(data)
+        if long_run:
+            from hashlib import sha256
+            manifest=json.loads((Path(data)/'manifest.json').read_text()); rc.CFG['targets']=manifest['targets']
+            for filename,expected in manifest['sha256'].items(): assert sha256((Path(data)/filename).read_bytes()).hexdigest()==expected, filename
         rc.CFG['load_base'] = lambda: load(BASE, STAGES[target])  # the reference every gap is measured to
     cfg = rc.CFG; cfg['ckpts'] = tuple(c for c in cfg['ckpts'] if c <= max_targets) if not smoke else cfg['ckpts']
     name = f'run-full-lr{lr:g}' + ('-const' if schedule == 'constant' else '') + (f'-shrink{shrink:g}' if shrink else '') + (f'-{Path(data).name.split("-")[-1]}' if data else '') + ('' if target == 'main' else f'-to-{target}') + (f'-spike{spike_scale:g}' if spike_scale else '') + f'-{max_targets//10**6}M-shuf'
     if mixed:
-        assert target == 'stage1' and schedule == 'constant' and not (data or shrink or spike_scale)
-        cfg['ckpts'] = (4094, 16376) if smoke else (1_000_000, 4_000_000)
+        assert target == 'stage1' and schedule == 'constant' and not (shrink or spike_scale) and (not data or long_run)
+        cfg['ckpts'] = (4094, 16376) if smoke else tuple(range(4_000_000,max_targets+1,4_000_000)) if long_run else (1_000_000, 4_000_000)
         assert smoke or max_targets == cfg['ckpts'][-1]
         name += '-mixed-chat'
         if sam: name += '-relative-sam'
         if l2_ratio:
             name += f'-l2ratio{l2_ratio:g}' + ('-project-hoyer' if bundle else '-project-only' if project_only else '')
-            if smoke: cfg['ckpts'] = (16376, 32752)
+            if smoke: cfg['ckpts'] = (24564 if long_run else 16376, 32752)
     out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / name; out.mkdir(parents=True, exist_ok=True)
     ckdir = Path(os.environ.get('CKPT_ROOT', out.parent / 'ckpt')) / name; torch.manual_seed(717)  # Modal: local disk, not the Volume
     def log(s):
@@ -293,6 +300,13 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mi
                           'Calibrate rho once on a training fragment for 0.05–0.1 nats rise. On 32 fixed distinct held-out Dolma web chunks spread over source files, '
                           'SHOULD: Instruct sharper than stage 1, adapted moves toward stage 1. Compare realised and first-order loss rises. '
                           'Fable: 70% lower sharpness and Fisher than plain, 20% WikiText >plain+2 points, 35% assistant gone at 4M.')
+    if long_run:
+        question = ('Does longer training with projected coupled L2 move weight directions and outputs toward stage 1? '
+                    'Full FT; alternate source rows plain/wrapped, r=0.4 coupled L2, six projected types; Hoyer r=0.1 only where Instruct exceeds stage 1 (uses reference weights). '
+                    'No SAM, decay or mid-run ratio change. New sample: 128 size-weighted shards drawn without replacement with seed 718, excluding all 64 original shards; '
+                    'same tokenizer, document hash split and row width. Shuffle once, never replay. Eval windows unchanged. The 4M comparison changes training data as well as L2 strength. '
+                    'SHOULD at each 4M: held-out Dolma NLL <2.75 and WikiText test KL gap closed >45%; otherwise save scores and stop. '
+                    'Fable: 65% mean direction progress 0.5–0.8% at 4M, 65% NLL within 0.02 of plain at 4M, 35% stop before 40M, 45% mean direction progress >5% if 40M reached.')
     if project_only: question += ' Project the same six Adam updates as the bundle, with Hoyer disabled; compare matched checkpoints.'
     log(f'\n# OLMo 3 7B Instruct -> {target} base, full fine-tuning on {cfg["data"].name}\n\n{question}\n\n'
         f'argv: `{shlex.join(sys.argv)}`\n\n' + rc.config_table({
@@ -311,12 +325,16 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mi
         'SHOULD [training objective]: held-out Dolma NLL falls below Instruct\'s and stays down. ELSE the LR is too high for full fine-tuning.\n\n'
         + ('SHOULD [decoupled decay]: with shrink > 0, norm/W0 of trunk and lm_head falls below the shrink-0 run. ELSE the decay is not applied.\n\n' if shrink else '')
         + 'SHOULD [Kahan-compensated bf16]: step move (of the stored bf16 weights) falls with lr but stays > 0 up to the last row. ELSE updates are lost to rounding.')
+    if long_run:
+        assert not (out/'curve.tsv').exists(), 'refusing to mix two long-run curves'
+        train(out, ckdir, log, lr, wd, schedule, spike_scale, mixed, l2_ratio, bundle, project_only, sam, long_run=True)
+        return
     if not (out/'timing.tsv').exists(): train(out, ckdir, log, lr, wd, schedule, spike_scale, mixed, l2_ratio, bundle, project_only, sam)
     score(out, ckdir, log, mixed, smoke)
     shutil.rmtree(ckdir)  # 14.6 GB each; scores, monitor and demo are the record
 
 
-def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_ratio=0., bundle=False, project_only=False, sam=False):
+def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_ratio=0., bundle=False, project_only=False, sam=False, long_run=False):
     cfg = rc.CFG; dev = cfg['device']; data = cfg['data']
     x, mask = (np.load(data/p, mmap_mode='r') for p in ('train.npy', 'targets.npy')); assert mask.sum() == cfg['targets']
     model = cfg['load_chat']().to(dev, torch.bfloat16); named = [(n, p) for n, p in model.named_parameters()]
@@ -340,7 +358,7 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
         log('\n## Group sparsity: median normalized row Hoyer by matrix type\n\n| type | Instruct | stage 1 | use penalty |\n|:--|--:|--:|:--|\n' + '\n'.join(
             f'| {k} | {hc[k]:.6f} | {hb[k]:.6f} | {k in active} |' for k in hc))
         cmp = np.loadtxt(out.parent/'run-full-lr1e-05-const-to-stage1-4M-shuf'/'monitor.tsv') if dev!='cpu' else np.array([[0,0,0,0,0,0,10.]])
-    if sam:
+    if sam or long_run:
         first = np.random.default_rng(717).permutation(len(x))[0]; eos = tokenizer().eos_token_id
         cal = x[first,:(9 if dev=='cpu' else 257)]; ends = np.flatnonzero(cal==eos); cal = cal[:ends[0]+1] if len(ends) and ends[0]>0 else cal
         held = json.loads((data/'held.json').read_text()); by_file = collections.defaultdict(list)
@@ -358,7 +376,9 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
             log(f'\nRelative sharpness {label}: rho {r[0]:.6g}, clean NLL {r[1]:.5f}, rise {r[2]:.5f}, grad dot stored perturbation {r[3]:.5f}, ideal {r[4]:.5f}.')
             comparisons[label] = r
             with (out/'sharpness.tsv').open('a') as f: print(label, *r, sep='\t', file=f)
-        calibrated = sharpness(model,spike_matrices(named),[torch.tensor(cal.copy(),device=dev)[None].long()]); rho = calibrated[0]; record('calibration-train',calibrated)
+        if long_run: rho = 0.001/512  # exact radius from the completed relative-SAM comparison
+        else:
+            calibrated = sharpness(model,spike_matrices(named),[torch.tensor(cal.copy(),device=dev)[None].long()]); rho = calibrated[0]; record('calibration-train',calibrated)
         record('Instruct',sharpness(model,spike_matrices(named),sam_docs,rho))
         bm = spike_matrices(base.named_parameters()); base.to(torch.bfloat16)
         for _,p in bm: p.requires_grad_(True)
@@ -445,7 +465,7 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
         moved = adamw_kahan(named, state, lr, step, wd, measure=mon, project=bundle or project_only); counted += n
         if mon:
             m = rc.monitor(model, probe); ws = weight_stats(named, w0, wb); tn, gm, gx, clip = win.row(); st = spike_table(named, vs)
-            if (bundle or project_only) and coeff and not halved and m['nll'] > np.interp(counted, cmp[:,1], cmp[:,6])+0.02:
+            if not long_run and (bundle or project_only) and coeff and not halved and m['nll'] > np.interp(counted, cmp[:,1], cmp[:,6])+0.02:
                 for cs in (coeff, hcoeff):
                     for k in cs: cs[k] *= 0.5
                 halved = True; log(f'\nNLL exceeds plain by >0.02 at {counted}; halving both penalty coefficients once.\n')
@@ -457,25 +477,45 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
             with (out/'monitor.tsv').open('a') as f: print(step, counted, m['kl'], m['fisher'], float('nan'), float('nan'), m['nll'], m['kl_t'], m['t'], tn, gm, gx, clip, lr, sep='\t', file=f)
         if pending and counted >= pending[0]:
             if dev == 'cuda': torch.cuda.synchronize()
-            sec = time.monotonic()-start; pending.pop(0); model.save_pretrained(ckdir/f'step-{step}')
-            if sam: record(f'checkpoint-{counted}',sharpness(model,matrices,sam_docs,rho))
+            sec = time.monotonic()-start; budget = pending.pop(0)
+            if not long_run: model.save_pretrained(ckdir/f'step-{step}')
+            if sam or long_run: record(f'checkpoint-{counted}',sharpness(model,matrices,sam_docs,rho))
             if l2_ratio or sam:
                 distances = matrix_distances(matrices, w0, wb)
                 with (out/'matrix-distances.tsv').open('a') as f:
                     for kind, vals in distances.items(): print(step, counted, kind, *vals, sep='\t', file=f)
                 log(f'\nMatrix type at {counted:,} targets: norm/W0, relative Frobenius distance, relative direction distance\n\n' + rc.config_table(distances))
-                if pending:
+                if pending or long_run:
                     early = out/f'chat-at-{counted}'; early.mkdir(exist_ok=True)
                     refs = {'base':cfg['load_base']().to(dev).eval(), 'chat':cfg['load_chat']().to(dev).eval(), f's{step}':model.eval()}
                     chat_check(early, log, refs.__getitem__, [(step, counted)], dev=='cpu')
-                    if dev != 'cpu':
+                    if dev != 'cpu' or long_run:
                         wiki = json.loads((cfg['data']/'wikitext.json').read_text())['test']
                         measures = [rc.measure(refs[key], refs['base'], wiki, dev) for key in ('chat',f's{step}')]
                         (kc,ac,_),(km,am,_) = measures
                         log(f'\nCheckpoint {counted:,}: WikiText test KL gap closed {1-km[0,0]/kc[0,0]:.2%}; hidden-state gap closed {1-am.sum()/ac.sum():.2%}.')
-                        answers = json.loads((early/'chat-demo.json').read_text())['outputs'][f'Mixed full ({counted:,})']
-                        log('Checkpoint demo (name): '+repr(answers[0])); log('FIRST CHECKPOINT SCORED')
+                        if dev != 'cpu':
+                            answers = json.loads((early/'chat-demo.json').read_text())['outputs'][f'Mixed full ({counted:,})']
+                            log('Checkpoint demo (name): '+repr(answers[0]))
+                        if not long_run: log('FIRST CHECKPOINT SCORED')
                     del refs; model.train()
+                    if long_run:
+                        rows = list(csv.DictReader((early/'chat-kl.tsv').open(),delimiter='\t')); avg = lambda key: np.mean([float(r['kl_base_model']) for r in rows if r['model']==key])
+                        kw = 1-km[0,0]/kc[0,0]; nll = m['nll']; direction = 1-np.mean([v[2] for v in distances.values()]); gate = distances['gate_proj'][0]
+                        passed = nll<2.75 and kw>0.45; status = 'continue' if passed and pending else 'finished' if passed else 'stop-rule'
+                        row = dict(budget=budget, targets=counted, step=step, direction_progress=direction, gate_norm_W0=gate, wiki_kl_gap=kw, wiki_hidden_gap=1-am.sum()/ac.sum(), chat_kl_gap=1-avg(f'Mixed full ({counted:,})')/avg('Instruct'), dolma_nll=nll, sharpness=comparisons[f'checkpoint-{counted}'][2], status=status)
+                        first_row = not (out/'curve.tsv').exists()
+                        with (out/'curve.tsv').open('a') as f:
+                            writer=csv.DictWriter(f,fieldnames=row.keys(),delimiter='\t',lineterminator='\n');
+                            if first_row: writer.writeheader()
+                            writer.writerow(row)
+                        log(f'Checkpoint {budget:,}: {row}')
+                        if status != 'continue': threshold_control(matrices,w0,wb,distances,out,log)
+                        if dev!='cpu':
+                            import modal
+                            modal.Volume.from_name('recover-base').commit()
+                        log(f'CHECKPOINT SAVED {budget:,} ({status})')
+                        if not passed: return
             with (out/'timing.tsv').open('a') as f: print(step, counted, f'{sec:.1f}', 1.0, sep='\t', file=f)
         if not pending: break
     assert counted >= cfg['ckpts'][-1]
