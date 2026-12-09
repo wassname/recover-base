@@ -120,3 +120,37 @@ Chat mix + projected coupled L2 + premise-gated row Hoyer reached 78.0% first-to
 ## 2026-12-09 10:45 UTC — SAM reached base-like perturbation sensitivity without better WikiText recovery
 
 At 4M, chat-format mix + relative-radius SAM closed 52.53% of the WikiText test KL gap (plain full: 52.47%). Under the template it closed 78.68% on the first answer token but said “I'm ChatGPT. How can I help you today?” On 32 distinct held-out web chunks the fixed-relative-radius NLL increase was 0.01054 for Instruct, 0.00328 for stage 1, 0.00273 for released base, 0.00360 for plain LoRA 4M and 0.00316 for SAM 4M. The first-order prediction for SAM was 0.00320: the measure mostly reflects slope, not curvature. No saved plain full checkpoint for a matched sharpness comparison. [Full report and raw-data paths](docs/results/olmo-relative-sam.md). -- Pi/OpenAI
+
+## 2026-12-09 11:01 UTC -- L2 in the loss with a projected update moves the weights toward the stage-1 base; outputs do not follow yet
+
+Two runs added an L2 term to the gradient before Adam and removed the part of each Adam update that lies along the weight matrix. Their weight direction moved toward the pre-trained base (stage 1), about 5 times further at 4M targets than at 1M. A run with the same training text and no L2 (sharpness-aware minimisation) moved about 150 times less. The plain-text scores of all three match plain training.
+
+Context. `scripts/olmo/run_full.py` at `827d809` (no Hoyer), `0c2fbd2` (with Hoyer), `28d698b` (SAM). OLMo 3 7B Instruct, full fine-tuning, Adam with no decoupled decay, constant learning rate 1e-5, 4 rows of 2,048 tokens per step, 4M targets, half of the rows wrapped in Instruct's chat template (document split into a user and an assistant turn). L2: `lam * W` added to the gradient of the seven block matrix types, with rms(lam W) / rms(NLL gradient) = 0.2 fixed after warmup. Projection: for q, k, v, o, up and down, `u <- u - (<u,W>/<W,W>) W` on the Adam update; not on gate. Exploring, one seed each.
+
+Measure. Direction distance to stage 1 = || W/||W|| - Wb/||Wb|| || / || W0/||W0|| - Wb/||Wb|| ||, per matrix type over all layers (W0 Instruct, Wb stage 1; 1 = Instruct, 0 = stage 1). Progress = 1 - direction distance. The table gives the mean of progress over the seven matrix types.
+
+Prediction, written before the run (my message to astra_recover): "direction distance to stage 1 below 0.99, 15%". Not met: the lowest type reached 0.9929 (no Hoyer) and 0.9917 (with Hoyer).
+
+Evidence.
+
+| run (all with the chat-format mix) | progress at 1M | progress at 4M | WikiText KL gap closed at 1M | at 4M | held-out Dolma 3 loss at 4M |
+|:--|--:|--:|--:|--:|--:|
+| L2 in the loss + projection | 0.061% | 0.315% | 54.6% | 53.4% | 2.6828 |
+| L2 in the loss + projection + Hoyer row sparsity | 0.077% | 0.397% | 54.4% | 53.3% | 2.6843 |
+| SAM, no L2 | 0.000% | 0.002% | 54.3% | 52.5% | 2.6827 |
+| *plain full fine-tuning, no chat mix* | *not measured* | *0.00% (derived)* | *54.7%* | *52.5%* | *2.6815* |
+
+Per type at 4M, L2 + projection: q 0.709%, k 0.686%, o 0.400%, v 0.244%, gate 0.078%, down 0.046%, up 0.042%; norm/W0 of the six projected types 1.00000. Source: `matrix-distances.tsv` (columns step, targets, type, norm/W0, Frobenius distance, direction distance) and `monitor.tsv` in `outputs/olmo/run-full-lr1e-05-const-to-stage1-4M-shuf-mixed-chat-{l2ratio0.2-project-only,l2ratio0.2-project-hoyer,relative-sam}/`; KL from `docs/results/olmo-chat-projected-l2.md` and `docs/results/olmo-relative-sam.md`. The plain row is derived from trunk norm 1.00003 and Frobenius distance 1.00002 in `run-full-lr1e-05-const-to-stage1-4M-shuf/weights.tsv`. For decoupled weight decay (4%, 10%) and the spike penalty the direction distance was not logged; from their logged norm and Frobenius distance I cannot tell the direction change from zero (the result depends on the assumed size ratio, -0.2% to +0.6% for the 10% run).
+
+Interpretation (mine, Claude). To explain: with L2 in the loss and the projection, the weights move toward stage 1's direction at fixed size, and without L2 they do not.
+- 50% the L2, divided per weight by Adam, shrinks weights that the Dolma 3 loss rarely pushes, and those lie more along Instruct minus stage 1 (wassname's mechanism). For: the sign, the growth with targets, norm fixed at 1.00000. Against: no output measure changed; which of L2 and projection is needed is untested.
+- 25% any shrink of small entries moves toward stage 1, with no selection by the loss (for example stage 1 has more uneven row norms, which the Hoyer check found for q, k, o and gate). Untested.
+- 10% an error in the new distance code or in my reading of its columns. Against: the SAM run uses the same code and reads 0.002%.
+- 10% variance between runs. One seed each; the difference is a factor of 150.
+- 5% a cause not in this list.
+Test that separates the first two: apply a data-free shrink of the same total size to Instruct's weights (no training) and measure the direction distance. Equal progress means no selection by the loss.
+Credence that this recipe at 40M targets brings the mean progress above 3% (growth in proportion to targets): 45%.
+
+Decision (wassname): "too much. 10 times is ok" for cost, then "no don't run". Nothing is launched. Next, if he resumes: the data-free shrink check, then 40M targets with a checkpoint every 4M.
+
+-- Pi/Claude
