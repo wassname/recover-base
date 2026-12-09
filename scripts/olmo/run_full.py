@@ -248,11 +248,11 @@ def chat_check(out, log, get, timing, smoke):
 
 def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mixed=False, l2_ratio=0., bundle=False, project_only=False, sam=False):
     long_run = max_targets == 40_000_000
-    if long_run: assert bundle and mixed and l2_ratio == 0.4 and data and not (shrink or sam or spike_scale or project_only)
+    if long_run: assert bundle and mixed and data and not (shrink or sam or spike_scale or project_only)
     if sam: assert mixed and not (shrink or spike_scale or l2_ratio or project_only or bundle)
     assert not (project_only and bundle)
     if project_only: assert l2_ratio == 0.2
-    if bundle: assert l2_ratio == (0.4 if long_run else 0.2)
+    if bundle: assert l2_ratio in ((0.04, 0.4) if long_run else (0.2,))
     if l2_ratio: assert l2_ratio > 0 and mixed and not shrink and not spike_scale
     if smoke: rc.setup_smoke(); globals()['WARMUP'] = 2
     else:
@@ -302,11 +302,13 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mi
                           'Fable: 70% lower sharpness and Fisher than plain, 20% WikiText >plain+2 points, 35% assistant gone at 4M.')
     if long_run:
         question = ('Does longer training with projected coupled L2 move weight directions and outputs toward stage 1? '
-                    'Full FT; alternate source rows plain/wrapped, r=0.4 coupled L2, six projected types; Hoyer r=0.1 only where Instruct exceeds stage 1 (uses reference weights). '
+                    f'Full FT; alternate source rows plain/wrapped, r={l2_ratio:g} coupled L2, six projected types; Hoyer r=0.1 only where Instruct exceeds stage 1 (uses reference weights). '
                     'No SAM, decay or mid-run ratio change. New sample: 128 size-weighted shards drawn without replacement with seed 718, excluding all 64 original shards; '
-                    'same tokenizer, document hash split and row width. Shuffle once, never replay. Eval windows unchanged. The 4M comparison changes training data as well as L2 strength. '
+                    'same tokenizer, document hash split and row width. Shuffle once, never replay. Eval windows unchanged. The original r=0.2 run used different training rows. '
                     'SHOULD at each 4M: held-out Dolma NLL <2.75 and WikiText test KL gap closed >45%; otherwise save scores and stop. '
-                    'Fable: 65% mean direction progress 0.5–0.8% at 4M, 65% NLL within 0.02 of plain at 4M, 35% stop before 40M, 45% mean direction progress >5% if 40M reached.')
+                    + ('Fable: 65% mean direction progress 0.5–0.8% at 4M, 65% NLL within 0.02 of plain at 4M, 35% stop before 40M, 45% mean direction progress >5% if 40M reached.' if l2_ratio == 0.4 else
+                       'Matched comparison vs r=0.4 on exactly the same rows/order. Prediction: less gate shrinkage and lower Dolma NLL by 12M than r=0.4. '
+                       'After the 4M baseline, stop if both 16-chunk and 32-distinct-chunk Dolma losses are >=0.01 nats above their own best checkpoint for two consecutive checkpoints. No mid-run change of L2.'))
     if project_only: question += ' Project the same six Adam updates as the bundle, with Hoyer disabled; compare matched checkpoints.'
     log(f'\n# OLMo 3 7B Instruct -> {target} base, full fine-tuning on {cfg["data"].name}\n\n{question}\n\n'
         f'argv: `{shlex.join(sys.argv)}`\n\n' + rc.config_table({
@@ -415,6 +417,7 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
         '|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
     notes, pen_ratio = [], float('nan')
     mixed_targets = 0
+    best_losses = np.full(2, np.inf); n_worse = 0
     matrices = spike_matrices(named); coeff = {}
     if mixed:
         tok = tokenizer(); parts = template_parts(tok); split_rng = np.random.default_rng(718)
@@ -502,8 +505,14 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
                     if long_run:
                         rows = list(csv.DictReader((early/'chat-kl.tsv').open(),delimiter='\t')); avg = lambda key: np.mean([float(r['kl_base_model']) for r in rows if r['model']==key])
                         kw = 1-km[0,0]/kc[0,0]; nll = m['nll']; direction = 1-np.mean([v[2] for v in distances.values()]); gate = distances['gate_proj'][0]
-                        passed = nll<2.75 and kw>0.45; status = 'continue' if passed and pending else 'finished' if passed else 'stop-rule'
+                        passed = nll<2.75 and kw>0.45
+                        losses = np.array([nll, comparisons[f'checkpoint-{counted}'][1]])
+                        n_worse = n_worse+1 if np.all(losses >= best_losses+0.01) else 0
+                        best_losses = np.minimum(best_losses, losses)
+                        trend_stop = l2_ratio == 0.04 and n_worse >= 2
+                        status = 'stop-rule' if not passed else 'stop-loss-trend' if trend_stop else 'continue' if pending else 'finished'
                         row = dict(budget=budget, targets=counted, step=step, direction_progress=direction, gate_norm_W0=gate, wiki_kl_gap=kw, wiki_hidden_gap=1-am.sum()/ac.sum(), chat_kl_gap=1-avg(f'Mixed full ({counted:,})')/avg('Instruct'), dolma_nll=nll, sharpness=comparisons[f'checkpoint-{counted}'][2], status=status)
+                        if l2_ratio == 0.04: row.update(dolma_nll_32=losses[1], consecutive_worse=n_worse)
                         first_row = not (out/'curve.tsv').exists()
                         with (out/'curve.tsv').open('a') as f:
                             writer=csv.DictWriter(f,fieldnames=row.keys(),delimiter='\t',lineterminator='\n');
@@ -515,7 +524,7 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
                             import modal
                             modal.Volume.from_name('recover-base').commit()
                         log(f'CHECKPOINT SAVED {budget:,} ({status})')
-                        if not passed: return
+                        if not passed or trend_stop: return
             with (out/'timing.tsv').open('a') as f: print(step, counted, f'{sec:.1f}', 1.0, sep='\t', file=f)
         if not pending: break
     assert counted >= cfg['ckpts'][-1]
