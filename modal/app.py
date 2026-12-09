@@ -55,8 +55,14 @@ def run_bigmem(cmd: str) -> int:  # ~80 GB RAM, e.g. K-FAC eigenvectors held on 
     return _run(cmd)
 
 
+@app.function(gpu="H200", volumes={"/cache": cache}, timeout=10*60*60, memory=98304)
+def run_h200(cmd: str) -> int:  # 141 GB GPU for full fine-tuning; checkpoints on local disk (CKPT_ROOT), not the Volume
+    os.environ["CKPT_ROOT"] = "/tmp/ckpt"
+    return _run(cmd)
+
+
 @app.local_entrypoint()
-def main(cmd: str, bigmem: bool = False):
-    code = (run_bigmem if bigmem else run).remote(cmd)
+def main(cmd: str, bigmem: bool = False, h200: bool = False):
+    code = (run_h200 if h200 else run_bigmem if bigmem else run).remote(cmd)
     print("exit code", code)
     assert code == 0

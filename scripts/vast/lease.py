@@ -29,6 +29,24 @@ PUSH = ['scripts', 'pyproject.toml', 'uv.lock', 'outputs/olmo/data/train.npy', '
         'outputs/olmo/data/held.json', 'outputs/olmo/data/wikitext.json']
 
 
+LEDGER = Path.home()/'.local/state/rent-gpu/vast_hosts.jsonl'  # one record per lease outcome, shared across projects (rent-gpu skill)
+
+
+def ledger(**rec):
+    LEDGER.parent.mkdir(parents=True, exist_ok=True)
+    with LEDGER.open('a') as f: print(json.dumps({'time': time.strftime('%Y-%m-%dT%H:%M:%S'), 'project': ROOT.name, **rec}), file=f)
+
+
+def host_record():
+    """host_id -> (passes, fails, last outcome) from the ledger. A fail is a failed host check or a failed setup."""
+    r = {}
+    for l in LEDGER.read_text().splitlines() if LEDGER.exists() else []:
+        e = json.loads(l)
+        if e['outcome'] == 'unknown': continue
+        p, f, _ = r.get(e['host_id'], (0, 0, None)); r[e['host_id']] = (p + (e['outcome'] == 'ok'), f + (e['outcome'] != 'ok'), e['outcome'])
+    return r
+
+
 def api(path, method='GET', body=None):
     key = (Path.home()/'.config/vastai/vast_api_key').read_text().strip()
     req = urllib.request.Request('https://console.vast.ai/api' + (path if path.startswith('/v1/') else '/v0' + path), data=json.dumps(body).encode() if body is not None else None,
@@ -102,7 +120,9 @@ class Lease:
         hosts = {o['host_id'] for o in ok}
         self.log(f'{len(ok)} offers from {len(hosts)} hosts pass; cheapest: ' + '; '.join(f"{o['gpu_name']} ${o['dph_total']:.2f} host {o['host_id']}" for o in ok[:6]))
         assert len(hosts) >= 5, 'fewer than 5 hosts: widen the filter (rent-gpu)'
-        excluded = set(json.loads((ROOT/'.local/excluded_hosts.json').read_text())) if (ROOT/'.local/excluded_hosts.json').exists() else set()
+        rec = host_record(); excluded = {h for h, (p, f, last) in rec.items() if last != 'ok' or f > p}  # last lease failed, or fails more often than not
+        # Hosts that worked before first, then datacenter hosts (hosting_type 1), then price.
+        ok.sort(key=lambda o: (rec.get(o['host_id'], (0, 0, None))[0] == 0, o.get('hosting_type') != 1, o['dph_total']))
         acct = api('/users/current/'); auto = acct['autobill_amount'] if acct.get('has_billing') and not acct.get('billing_failed') else 0
         for offer in [o for o in ok if o['host_id'] not in excluded][:5]:  # listings go stale: a taken offer returns no_such_ask
             assert MAX_HOURS * offer['dph_total'] + 3 <= BUDGET, 'worst case exceeds this lease budget'
@@ -143,9 +163,12 @@ class Lease:
     def setup(self):
         chk = subprocess.run(self.ssh + ['MIN_FREE_GB=100 bash -s'], stdin=(ROOT/'scripts/vast/host_check.sh').open(), capture_output=True, text=True, timeout=600)
         (self.out/'host_check.txt').write_text(chk.stdout + chk.stderr); self.log('HOST CHECK\n' + chk.stdout[-800:])
+        q = json.loads((self.out/'quote.json').read_text())['offer']
+        self.lrec = dict(host_id=q['host_id'], machine_id=q['machine_id'], gpu=q['gpu_name'], dph=round(q['dph_total'], 3), geo=q.get('geolocation'),
+                         hosting_type=q.get('hosting_type'), listed_inet_down=q.get('inet_down'), run=self.run_name,
+                         check={l[6:].split(' = ')[0].strip(): l.split(' = ')[1].split(' (')[0] for l in chk.stdout.splitlines() if ' = ' in l and l[:4] in ('ok  ', 'FAIL')})
         if chk.returncode != 0:
-            ex = ROOT/'.local/excluded_hosts.json'; hosts = json.loads(ex.read_text()) if ex.exists() else []
-            ex.write_text(json.dumps(hosts + [self.state['host_id']])); raise RuntimeError('host check FAIL: host excluded; destroy and rent again')
+            ledger(**self.lrec, outcome='host_check_fail'); raise RuntimeError('host check FAIL: host excluded via the ledger; destroy and rent again')
         self.remote(f'mkdir -p {REMOTE} && (command -v rsync && command -v tmux || (apt-get update -qq && apt-get install -y -qq rsync tmux)) >/dev/null', timeout=600)
         subprocess.run(['rsync', '-aR', '--partial', '-e', shlex.join(self.ssh[:-1]), *PUSH, self.host(REMOTE + '/')], cwd=ROOT, check=True, timeout=1800)
         self.remote(f'touch /workspace/heartbeat; tmux new-session -d -s watchdog "MAX_SILENT_H=1 bash {REMOTE}/scripts/vast/box_watchdog.sh > /workspace/watchdog.log 2>&1"', timeout=30)
@@ -222,7 +245,13 @@ class Lease:
         if 'setup' not in done: self.wait_ssh()
         pool = concurrent.futures.ThreadPoolExecutor(1); code = None
         try:
-            if 'setup' not in done: self.setup(); self.stage('setup')
+            if 'setup' not in done:
+                try: self.setup()
+                except Exception as e:
+                    if hasattr(self, 'lrec') and 'host check FAIL' not in str(e): ledger(**self.lrec, outcome='setup_fail', error=repr(e)[:200])
+                    raise
+                self.stage('setup')
+                if hasattr(self, 'lrec'): ledger(**self.lrec, outcome='ok')
             beat = pool.submit(self.heartbeat)
             if 'start' not in done: self.start(); self.stage('start')
             code = self.follow()

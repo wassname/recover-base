@@ -2,10 +2,10 @@
 # Is this rented box worth keeping? Run right after the first SSH, before any setup:
 #   ssh -p PORT root@HOST 'bash -s' < host_check.sh
 # Prints one line per check and a final HOST_CHECK PASS|FAIL line; exits 1 on FAIL. On FAIL destroy the box and exclude the machine.
-# Sanity floors, not tuning (env): MIN_DOWN_MBS=15 (one stream; 28 GB in ~30 min) MIN_DISK_MBS=300 MIN_CUDA=12.0 MIN_FREE_GB=200 MIN_TFLOPS (default 40% of the card's BF16 spec, else 60) MIN_RAM_GB=32 MIN_READ_MBS=500 MIN_H2D_GBS=8 TEST_DIR=/workspace
+# Sanity floors, not tuning (env): MIN_DOWN_MBS=30 (one stream; 28 GB in ~16 min; a 15 MB/s box then failed setup) MIN_DISK_MBS=300 MIN_CUDA=12.0 MIN_FREE_GB=200 MIN_TFLOPS (default 40% of the card's BF16 spec, else 60) MIN_RAM_GB=32 MIN_READ_MBS=500 MIN_H2D_GBS=8 TEST_DIR=/workspace
 # -- PI/Claude, 2026-11-16
 set -u
-MIN_DOWN_MBS=${MIN_DOWN_MBS:-15}; MIN_RAM_GB=${MIN_RAM_GB:-32}; MIN_READ_MBS=${MIN_READ_MBS:-500}; MIN_H2D_GBS=${MIN_H2D_GBS:-8}; [ -n "${MIN_TFLOPS:-}" ] && MIN_TFLOPS_SET=1; MIN_TFLOPS=${MIN_TFLOPS:-60}; MIN_DISK_MBS=${MIN_DISK_MBS:-300}; MIN_CUDA=${MIN_CUDA:-12.0}; MIN_FREE_GB=${MIN_FREE_GB:-200}
+MIN_DOWN_MBS=${MIN_DOWN_MBS:-30}; MIN_RAM_GB=${MIN_RAM_GB:-32}; MIN_READ_MBS=${MIN_READ_MBS:-500}; MIN_H2D_GBS=${MIN_H2D_GBS:-8}; [ -n "${MIN_TFLOPS:-}" ] && MIN_TFLOPS_SET=1; MIN_TFLOPS=${MIN_TFLOPS:-60}; MIN_DISK_MBS=${MIN_DISK_MBS:-300}; MIN_CUDA=${MIN_CUDA:-12.0}; MIN_FREE_GB=${MIN_FREE_GB:-200}
 TEST_DIR=${TEST_DIR:-/workspace}; [ -d "$TEST_DIR" ] || TEST_DIR=$PWD
 # ~1 GB of a public Hugging Face file: the same CDN the model weights come from
 URL=${SPEED_URL:-https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct/resolve/main/model.safetensors}

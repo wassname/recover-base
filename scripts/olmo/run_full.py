@@ -16,6 +16,7 @@ import collections
 import csv
 import json
 import math
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -77,7 +78,7 @@ def main(lr, wd, max_targets, smoke, schedule):
     cfg = rc.CFG; cfg['ckpts'] = tuple(c for c in cfg['ckpts'] if c <= max_targets) if not smoke else cfg['ckpts']
     name = f'run-full-lr{lr:g}' + ('-const' if schedule == 'constant' else '') + (f'-wd{wd:g}' if wd else '') + f'-{max_targets//10**6}M-shuf'
     out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / name; out.mkdir(parents=True, exist_ok=True)
-    ckdir = out.parent / 'ckpt' / name; torch.manual_seed(717)
+    ckdir = Path(os.environ.get('CKPT_ROOT', out.parent / 'ckpt')) / name; torch.manual_seed(717)  # Modal: local disk, not the Volume
     def log(s):
         with (out/'run.md').open('a') as f: print(s, file=f)
         print(s, flush=True)
