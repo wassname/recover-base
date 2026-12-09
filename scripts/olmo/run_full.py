@@ -75,10 +75,11 @@ def lr_at(step, peak, steps, schedule):
     return peak * 0.5 * (1 + math.cos(math.pi * min(1., (step - WARMUP) / (steps - WARMUP))))
 
 
-def main(lr, shrink, max_targets, smoke, schedule):
+def main(lr, shrink, max_targets, smoke, schedule, data):
     if smoke: rc.setup_smoke(); globals()['WARMUP'] = 2
+    elif data: rc.CFG['data'] = Path(data)
     cfg = rc.CFG; cfg['ckpts'] = tuple(c for c in cfg['ckpts'] if c <= max_targets) if not smoke else cfg['ckpts']
-    name = f'run-full-lr{lr:g}' + ('-const' if schedule == 'constant' else '') + (f'-shrink{shrink:g}' if shrink else '') + f'-{max_targets//10**6}M-shuf'
+    name = f'run-full-lr{lr:g}' + ('-const' if schedule == 'constant' else '') + (f'-shrink{shrink:g}' if shrink else '') + (f'-{Path(data).name.split("-")[-1]}' if data else '') + f'-{max_targets//10**6}M-shuf'
     out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / name; out.mkdir(parents=True, exist_ok=True)
     ckdir = Path(os.environ.get('CKPT_ROOT', out.parent / 'ckpt')) / name; torch.manual_seed(717)  # Modal: local disk, not the Volume
     def log(s):
@@ -93,7 +94,7 @@ def main(lr, shrink, max_targets, smoke, schedule):
             'optimizer': f'AdamW peak lr {lr:g}, betas {BETAS}, grad clip 1.0',
             'weight decay': f'{wd:.4g} decoupled, on all but embeddings (as OLMo); alone it would shrink weights by {shrink:.1%} over the run (sum of lr {sum_lr:.4g})',
             'schedule': f'{WARMUP}-step linear warmup, then ' + ('constant' if schedule == 'constant' else f'cosine to 0 at {cfg["ckpts"][-1]/1e6:g}M targets'),
-            'batch': f'{rc.ROWS_PER_STEP} x 2048-token rows per step', 'row order': 'shuffled (seed 717), as run-plain-shuf',
+            'training data': f'`{cfg["data"]}/train.npy`', 'batch': f'{rc.ROWS_PER_STEP} x 2048-token rows per step', 'row order': 'shuffled (seed 717), as run-plain-shuf',
             'checkpoints (targets)': ', '.join(f'{c/1e6:g}M' for c in cfg['ckpts']), 'checkpoint dir': f'`{ckdir}` (not retrieved)', 'seed': 717}) + '\n\n'
         + rc.MONITOR_DOC
         + 'Weights: ΔW/W0 = ||W - W0|| / ||W0|| per group (W0 = Instruct); dist to Base = ||W - W_base|| / ||W0 - W_base|| (1 = Instruct, 0 = Base); step move = ||one step\'s ΔW|| / ||W||, on the monitor step.\n\n'
@@ -191,4 +192,5 @@ if __name__ == '__main__':
     cli = argparse.ArgumentParser(); cli.add_argument('--lr', type=float, default=1e-5); cli.add_argument('--shrink', type=float, default=0., help='weight decay sized to shrink weights by this fraction over the run if unopposed')
     cli.add_argument('--max-targets', type=int, default=4_000_000); cli.add_argument('--smoke', action='store_true')
     cli.add_argument('--schedule', choices=['cosine', 'constant'], default='cosine')
-    a = cli.parse_args(); main(a.lr, a.shrink, a.max_targets, a.smoke, a.schedule)
+    cli.add_argument('--data', default=None, help='data dir, e.g. outputs/olmo/data-dolmino; default Dolma 3 (outputs/olmo/data)')
+    a = cli.parse_args(); main(a.lr, a.shrink, a.max_targets, a.smoke, a.schedule, a.data)
