@@ -1,8 +1,8 @@
 """Scaling plot: recovering OLMo 3's pre-trained base (end of stage 1) from Instruct by full fine-tuning on Dolma 3.
 
-KL gap closed and hidden-state gap closed to stage 1 vs training tokens, one line per L2 strength (constant LR, so every
-checkpoint is a point on one curve). Reference lines: Instruct with only its temperature changed, and the released base
-(`main`, after mid-training and long context) scored against stage 1, i.e. how close another OLMo base checkpoint is.
+One curve: KL gap closed to stage 1 vs training tokens for plain full fine-tuning (constant LR, so every checkpoint is a
+point on one curve). The table has the weight-penalty runs, Instruct with only its temperature changed, and the released
+base (`main`, after mid-training and long context) scored against stage 1.
 
     uv run --extra plot python scripts/olmo/plot_stage1.py
 """
@@ -37,23 +37,19 @@ def main(root, out, split):
     st = {(x['model'], x['reference']): x for x in csv.DictReader(STAGES_TSV.open(), delimiter='\t') if x['set'] == split}
     rel_kl = 1 - float(st['main', 'stage1']['kl']) / float(st['chat', 'stage1']['kl'])
     rel_h = 1 - float(st['main', 'stage1']['activation_sum']) / float(st['chat', 'stage1']['activation_sum'])
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharex=True)
-    for ax, col, title, ref in [(axes[0], 1, 'KL gap closed to stage 1', rel_kl), (axes[1], 2, 'hidden-state gap closed to stage 1', rel_h)]:
-        for label, color, pts, *_ in runs:
-            ax.plot([p[0] for p in pts[1:]], [p[col] for p in pts[1:]], 'o-', color=color, label=label, lw=2, ms=4)
-        ax.plot([1.2e5], [0], 'kx', ms=7); ax.text(1.3e5, 0.01, 'Instruct (no training)', fontsize=8, va='bottom')
-        ax.axhline(ref, color='0.35', ls='--', lw=1)
-        ax.text(1.05e5, ref, ' released base (after mid-training) vs stage 1', va='bottom', fontsize=8, color='0.35')
-        if col == 1:
-            t_gap, t = runs[0][3], runs[0][4]
-            ax.axhline(t_gap, color='0.6', ls=':', lw=1); ax.text(1.05e5, t_gap, f' Instruct with temperature {t:g}, no training', va='bottom', fontsize=8, color='0.5')
-        lo = min(0, *(p[col] for _, _, pts, *_ in runs for p in pts))
-        ax.set_xscale('log'); ax.set_xlim(1e5, 5e6); ax.set_ylim(lo - .02, 1)
-        ax.yaxis.set_major_formatter(PercentFormatter(1.0)); ax.set_title(title, fontsize=11)
-        ax.set_xlabel('Dolma 3 training targets (log scale)'); ax.grid(alpha=.25); ax.spines[['top', 'right']].set_visible(False)
-    axes[1].legend(frameon=False, fontsize=9, loc='upper right')
-    fig.suptitle(f'OLMo 3 7B Instruct -> pre-trained base (stage 1): full fine-tuning on Dolma 3, constant LR 1e-5, {split.replace("_", " ")}', fontsize=11)
-    fig.tight_layout(); png = out/f'olmo-stage1-curve-{split}.png'; fig.savefig(png, dpi=150)
+    M = 1e6; xy = [(p[0]/M, p[1]) for p in runs[0][2]]; end, last = xy[-1]; teal = '#00645f'
+    fig, ax = plt.subplots(figsize=(7, 3.6), constrained_layout=True)
+    ax.plot(*zip(*xy), 'o-', color=teal, lw=2.4, ms=5, clip_on=False)
+    ax.axhline(1, color='0.3', ls='--', lw=1)
+    ax.text(end, 1.03, 'the true pre-trained base', fontsize=11, color='0.3', ha='right', va='bottom')
+    ax.text(end, last - .06, 'stops about half-way', fontsize=11, color=teal, ha='right', va='top')
+    ax.text(.1, .035, 'the chat model, before training', fontsize=11, color='0.3', va='bottom')
+    ax.set_xlim(0, end); ax.set_ylim(0, 1.12); ax.set_yticks([0, .5, 1]); ax.yaxis.set_major_formatter(PercentFormatter(1.0))
+    ax.set_xticks([0, 1, 2, 3, 4]); ax.set_xticklabels(['0', '1M', '2M', '3M', '4M'])
+    ax.set_xlabel('tokens of pre-training text the chat model was trained on', fontsize=11)
+    ax.set_ylabel('gap to the base closed', fontsize=11)
+    ax.spines[['top', 'right']].set_visible(False); ax.spines['left'].set_bounds(0, 1); ax.tick_params(labelsize=11)
+    png = out/f'olmo-stage1-curve-{split}.png'; fig.savefig(png, dpi=170)
     ticks = [p[0] for p in runs[0][2][1:]]
     lines = ['| method | ' + ' | '.join(f'KL {t/1e6:.2g}M↑' for t in ticks) + ' | hidden 4M↑ | perplexity 4M↓ |', '|:--|' + '--:|' * (len(ticks) + 2)]
     best = {i: max(pts[i+1][1] for _, _, pts, *_ in runs) for i in range(len(ticks))}
