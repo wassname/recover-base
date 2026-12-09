@@ -24,7 +24,7 @@ def load(run, split):
     r = {(x['model'], float(x['temperature'])): x for x in csv.DictReader((run/'scores.tsv').open(), delimiter='\t') if x['set'] == split}
     chat = r['chat', 1.0]; kl0, a0 = float(chat['kl']), float(chat['activation_sum'])
     pts = sorted((int(x['train_targets']), 1 - float(x['kl'])/kl0, 1 - float(x['activation_sum'])/a0, math.exp(float(x['nll'])))
-                 for (m, t), x in r.items() if m.startswith('s') and t == 1.0)
+                 for (m, t), x in r.items() if m.startswith('s') and '@' not in m)
     temp = next(x for (m, _), x in r.items() if m == 'chat_temperature')
     return [(0, 0., 0., math.exp(float(chat['nll'])))] + pts, 1 - float(temp['kl'])/kl0, float(temp['temperature'])
 
