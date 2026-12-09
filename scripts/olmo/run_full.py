@@ -243,7 +243,9 @@ def chat_check(out, log, get, timing, smoke):
         f'| {m} | {1-v/means["Instruct"]:.1%} | {v:.4f} |' for m,v in means.items()))
 
 
-def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mixed=False, l2_ratio=0., bundle=False):
+def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mixed=False, l2_ratio=0., bundle=False, project_only=False):
+    assert not (project_only and bundle)
+    if project_only: assert l2_ratio == 0.2
     if bundle: assert l2_ratio == 0.2
     if l2_ratio: assert l2_ratio > 0 and mixed and not shrink and not spike_scale
     if smoke: rc.setup_smoke(); globals()['WARMUP'] = 2
@@ -258,7 +260,7 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mi
         assert smoke or max_targets == cfg['ckpts'][-1]
         name += '-mixed-chat'
         if l2_ratio:
-            name += f'-l2ratio{l2_ratio:g}' + ('-project-hoyer' if bundle else '')
+            name += f'-l2ratio{l2_ratio:g}' + ('-project-hoyer' if bundle else '-project-only' if project_only else '')
             if smoke: cfg['ckpts'] = (16376, 32752)
     out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / name; out.mkdir(parents=True, exist_ok=True)
     ckdir = Path(os.environ.get('CKPT_ROOT', out.parent / 'ckpt')) / name; torch.manual_seed(717)  # Modal: local disk, not the Volume
@@ -283,6 +285,7 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mi
                      'Row Hoyer gradient ratio 0.1 only where median Instruct H exceeds stage 1 (uses Base for selection). '
                      'If held-out Dolma NLL exceeds the matched plain monitor by 0.02, halve both coefficients once. '
                      'Fable predicts 65% assistant gone, 15% WikiText KL >plain+2 points, 15% direction distance <0.99, 40% NLL >plain+0.02.')
+    if project_only: question += ' Project the same six Adam updates as the bundle, with Hoyer disabled; compare matched checkpoints.'
     log(f'\n# OLMo 3 7B Instruct -> {target} base, full fine-tuning on {cfg["data"].name}\n\n{question}\n\n'
         f'argv: `{shlex.join(sys.argv)}`\n\n' + rc.config_table({
             'trained': 'every weight: blocks, lm_head, embeddings, norm gains', 'precision': 'bf16 weights, grads and Adam moments; Kahan-compensated weight updates (bf16 buffer)',
@@ -300,12 +303,12 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mi
         'SHOULD [training objective]: held-out Dolma NLL falls below Instruct\'s and stays down. ELSE the LR is too high for full fine-tuning.\n\n'
         + ('SHOULD [decoupled decay]: with shrink > 0, norm/W0 of trunk and lm_head falls below the shrink-0 run. ELSE the decay is not applied.\n\n' if shrink else '')
         + 'SHOULD [Kahan-compensated bf16]: step move (of the stored bf16 weights) falls with lr but stays > 0 up to the last row. ELSE updates are lost to rounding.')
-    if not (out/'timing.tsv').exists(): train(out, ckdir, log, lr, wd, schedule, spike_scale, mixed, l2_ratio, bundle)
+    if not (out/'timing.tsv').exists(): train(out, ckdir, log, lr, wd, schedule, spike_scale, mixed, l2_ratio, bundle, project_only)
     score(out, ckdir, log, mixed, smoke)
     shutil.rmtree(ckdir)  # 14.6 GB each; scores, monitor and demo are the record
 
 
-def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_ratio=0., bundle=False):
+def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_ratio=0., bundle=False, project_only=False):
     cfg = rc.CFG; dev = cfg['device']; data = cfg['data']
     x, mask = (np.load(data/p, mmap_mode='r') for p in ('train.npy', 'targets.npy')); assert mask.sum() == cfg['targets']
     model = cfg['load_chat']().to(dev, torch.bfloat16); named = [(n, p) for n, p in model.named_parameters()]
@@ -323,8 +326,8 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
         for _ in range(30): v = W.float().T @ (W.float() @ v); v /= v.norm()
         return v
     active, hcoeff, halved = set(), {}, False
-    if bundle:
-        hc, hb = hoyer_table(named), hoyer_table(base.named_parameters()); active = {k for k in hc if hc[k] > hb[k]}
+    if bundle or project_only:
+        hc, hb = hoyer_table(named), hoyer_table(base.named_parameters()); active = {k for k in hc if bundle and hc[k] > hb[k]}
         log('\n## Group sparsity: median normalized row Hoyer by matrix type\n\n| type | Instruct | stage 1 | use penalty |\n|:--|--:|--:|:--|\n' + '\n'.join(
             f'| {k} | {hc[k]:.6f} | {hb[k]:.6f} | {k in active} |' for k in hc))
         cmp = np.loadtxt(out.parent/'run-full-lr1e-05-const-to-stage1-4M-shuf'/'monitor.tsv') if dev!='cpu' else np.array([[0,0,0,0,0,0,10.]])
@@ -388,10 +391,10 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
                     for kind, r in readings.items(): print(step, counted+n, kind, coeff[kind], *r, sep='\t', file=f)
         norm = torch.nn.utils.clip_grad_norm_([p for _, p in named], 1.0, error_if_nonfinite=True); win.add(step_nll, n, norm.item())
         lr = lr_at(step, peak, max(steps, WARMUP+1), schedule); mon = step % cfg['mon_every'] == 0 or step == steps or (mixed and counted+n >= pending[0])
-        moved = adamw_kahan(named, state, lr, step, wd, measure=mon, project=bundle); counted += n
+        moved = adamw_kahan(named, state, lr, step, wd, measure=mon, project=bundle or project_only); counted += n
         if mon:
             m = rc.monitor(model, probe); ws = weight_stats(named, w0, wb); tn, gm, gx, clip = win.row(); st = spike_table(named, vs)
-            if bundle and coeff and not halved and m['nll'] > np.interp(counted, cmp[:,1], cmp[:,6])+0.02:
+            if (bundle or project_only) and coeff and not halved and m['nll'] > np.interp(counted, cmp[:,1], cmp[:,6])+0.02:
                 for cs in (coeff, hcoeff):
                     for k in cs: cs[k] *= 0.5
                 halved = True; log(f'\nNLL exceeds plain by >0.02 at {counted}; halving both penalty coefficients once.\n')
@@ -467,4 +470,5 @@ if __name__ == '__main__':
     cli.add_argument('--mixed-chat', action='store_true', help='wrap alternate Dolma rows in the Instruct template, loss on document content only')
     cli.add_argument('--l2-ratio', type=float, default=0., help='coupled L2 on block matrices; penalty/NLL gradient RMS per matrix type just after warmup')
     cli.add_argument('--project-hoyer', action='store_true', help='project six matrix updates and add premise-gated normalized row sparsity')
-    a = cli.parse_args(); main(a.lr, a.shrink, a.max_targets, a.smoke, a.schedule, a.data, a.target, a.spike_scale, a.mixed_chat, a.l2_ratio, a.project_hoyer)
+    cli.add_argument('--project-only', action='store_true', help='same six projections as --project-hoyer, but no group sparsity')
+    a = cli.parse_args(); main(a.lr, a.shrink, a.max_targets, a.smoke, a.schedule, a.data, a.target, a.spike_scale, a.mixed_chat, a.l2_ratio, a.project_hoyer, a.project_only)
