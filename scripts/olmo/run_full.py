@@ -86,6 +86,33 @@ def spike_matrices(named):
     return [(n, p) for n, p in named if p.ndim == 2 and n.split('.')[-2] in SPIKE_KINDS]
 
 
+@torch.no_grad()
+def coupled_l2(matrices, ratio, coeff, measure):
+    """Add the gradient of sum_k lambda_k/2 ||W_k||² before clipping and Adam."""
+    readings = {}
+    for kind in SPIKE_KINDS:
+        weights = [p for n, p in matrices if n.split('.')[-2] == kind]
+        if measure or kind not in coeff:
+            norm = lambda xs: torch.stack([torch.linalg.vector_norm(x, dtype=torch.float32) for x in xs]).norm().item()
+            wn, gn = norm(weights), norm([p.grad for p in weights])
+            if kind not in coeff: coeff[kind] = ratio * gn / wn
+            readings[kind] = coeff[kind] * wn / gn
+        for p in weights: p.grad.add_(p, alpha=coeff[kind])
+    return readings
+
+
+@torch.no_grad()
+def matrix_distances(matrices, w0, wb):
+    """Pool squared distances over layers; for direction normalize each matrix before pooling."""
+    sums = collections.defaultdict(list)
+    for name, p in matrices:
+        w, a, b = p.float(), w0[name].to(p.device, torch.float32), wb[name].to(p.device, torch.float32)
+        nw, na, nb = [v.norm() for v in (w, a, b)]
+        sums[name.split('.')[-2]].append(torch.stack([nw, na, (w-b).norm(), (a-b).norm(),
+            (w/nw-b/nb).norm(), (a/na-b/nb).norm()]))
+    return {k: (v[::2]/v[1::2]).tolist() for k, rows in sums.items() for v in [torch.stack(rows).norm(dim=0)]}
+
+
 def spike(W, v):
     """Scale-free spikiness of one matrix, differentiable in W: log sigma_1^2 - log ||W||_F^2 (log inverse stable rank).
     v is the current estimate of the top right-singular vector (detached), refined by one power iteration per call."""
@@ -186,7 +213,8 @@ def chat_check(out, log, get, timing, smoke):
         f'| {m} | {1-v/means["Instruct"]:.1%} | {v:.4f} |' for m,v in means.items()))
 
 
-def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mixed=False):
+def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mixed=False, l2_ratio=0.):
+    if l2_ratio: assert l2_ratio > 0 and mixed and not shrink and not spike_scale
     if smoke: rc.setup_smoke(); globals()['WARMUP'] = 2
     else:
         if data: rc.CFG['data'] = Path(data)
@@ -198,6 +226,9 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mi
         cfg['ckpts'] = (4094, 16376) if smoke else (1_000_000, 4_000_000)
         assert smoke or max_targets == cfg['ckpts'][-1]
         name += '-mixed-chat'
+        if l2_ratio:
+            name += f'-l2ratio{l2_ratio:g}'
+            if smoke: cfg['ckpts'] = (16376, 32752)
     out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / name; out.mkdir(parents=True, exist_ok=True)
     ckdir = Path(os.environ.get('CKPT_ROOT', out.parent / 'ckpt')) / name; torch.manual_seed(717)  # Modal: local disk, not the Volume
     def log(s):
@@ -212,6 +243,10 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mi
                     'SHOULD: mixed > saved plain LoRA on 24 held-out No Robots questions, and less assistant-like text on the five greedy demos '
                     '(fable: 70%). SHOULD: WikiText KL gap closed 52–55% and relative trunk distance near 1.00; '
                     'compare to the matched plain full-weight run. A gain only on split documents would not count.')
+    if l2_ratio:
+        question += (f' Coupled L2: after warmup fix one lambda per block matrix type to give ||lambda W||/||grad NLL||={l2_ratio:g}. '
+                     'Exclude head, embeddings and norm gains. SHOULD: held-out Dolma NLL stays at or below mixed-only. '
+                     'Compare direction distance and KL, not shrinkage alone; fable predicts 25% probability of >1 point improvement on either.')
     log(f'\n# OLMo 3 7B Instruct -> {target} base, full fine-tuning on {cfg["data"].name}\n\n{question}\n\n'
         f'argv: `{shlex.join(sys.argv)}`\n\n' + rc.config_table({
             'trained': 'every weight: blocks, lm_head, embeddings, norm gains', 'precision': 'bf16 weights, grads and Adam moments; Kahan-compensated weight updates (bf16 buffer)',
@@ -229,12 +264,12 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mi
         'SHOULD [training objective]: held-out Dolma NLL falls below Instruct\'s and stays down. ELSE the LR is too high for full fine-tuning.\n\n'
         + ('SHOULD [decoupled decay]: with shrink > 0, norm/W0 of trunk and lm_head falls below the shrink-0 run. ELSE the decay is not applied.\n\n' if shrink else '')
         + 'SHOULD [Kahan-compensated bf16]: step move (of the stored bf16 weights) falls with lr but stays > 0 up to the last row. ELSE updates are lost to rounding.')
-    if not (out/'timing.tsv').exists(): train(out, ckdir, log, lr, wd, schedule, spike_scale, mixed)
+    if not (out/'timing.tsv').exists(): train(out, ckdir, log, lr, wd, schedule, spike_scale, mixed, l2_ratio)
     score(out, ckdir, log, mixed, smoke)
     shutil.rmtree(ckdir)  # 14.6 GB each; scores, monitor and demo are the record
 
 
-def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False):
+def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_ratio=0.):
     cfg = rc.CFG; dev = cfg['device']; data = cfg['data']
     x, mask = (np.load(data/p, mmap_mode='r') for p in ('train.npy', 'targets.npy')); assert mask.sum() == cfg['targets']
     model = cfg['load_chat']().to(dev, torch.bfloat16); named = [(n, p) for n, p in model.named_parameters()]
@@ -273,6 +308,7 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False):
         '|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
     notes, pen_ratio = [], float('nan')
     mixed_targets = 0
+    matrices = spike_matrices(named); coeff = {}
     if mixed:
         tok = tokenizer(); parts = template_parts(tok); split_rng = np.random.default_rng(718)
         if dev == 'cpu': parts = [[i % model.config.vocab_size for i in s] for s in parts]
@@ -301,6 +337,13 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False):
                 for name, p in spike_matrices(named): p.grad.add_(lam * grads.pop(name))
                 notes = [f'<!-- spike penalty fixed at step 1: lambda = {lam:.4g} ({spike_scale:g} x matched; ||grad NLL|| {nll_n:.4g}, ||grad penalty/lambda|| {math.sqrt(pen_sq):.4g}) -->']
             pen_ratio = lam * math.sqrt(pen_sq) / nll_n
+        at_check = counted+n >= pending[0]
+        if l2_ratio and step > WARMUP:
+            readings = coupled_l2(matrices, l2_ratio, coeff, at_check or step % cfg['mon_every'] == 0)
+            if step == WARMUP+1: log(f'\nCoupled L2 coefficients fixed before clipping, step {step}: {coeff}\n')
+            if readings:
+                with (out/'l2-gradient.tsv').open('a') as f:
+                    for kind, r in readings.items(): print(step, counted+n, kind, coeff[kind], r, sep='\t', file=f)
         norm = torch.nn.utils.clip_grad_norm_([p for _, p in named], 1.0, error_if_nonfinite=True); win.add(step_nll, n, norm.item())
         lr = lr_at(step, peak, max(steps, WARMUP+1), schedule); mon = step % cfg['mon_every'] == 0 or step == steps or (mixed and counted+n >= pending[0])
         moved = adamw_kahan(named, state, lr, step, wd, measure=mon); counted += n
@@ -315,6 +358,16 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False):
         if pending and counted >= pending[0]:
             if dev == 'cuda': torch.cuda.synchronize()
             sec = time.monotonic()-start; pending.pop(0); model.save_pretrained(ckdir/f'step-{step}')
+            if l2_ratio:
+                distances = matrix_distances(matrices, w0, wb)
+                with (out/'matrix-distances.tsv').open('a') as f:
+                    for kind, vals in distances.items(): print(step, counted, kind, *vals, sep='\t', file=f)
+                log(f'\nMatrix type at {counted:,} targets: norm/W0, relative Frobenius distance, relative direction distance\n\n' + rc.config_table(distances))
+                if pending:
+                    early = out/f'chat-at-{counted}'; early.mkdir(exist_ok=True)
+                    refs = {'base':cfg['load_base']().to(dev).eval(), 'chat':cfg['load_chat']().to(dev).eval(), f's{step}':model.eval()}
+                    chat_check(early, log, refs.__getitem__, [(step, counted)], dev=='cpu')
+                    del refs; model.train()
             with (out/'timing.tsv').open('a') as f: print(step, counted, f'{sec:.1f}', 1.0, sep='\t', file=f)
         if not pending: break
     assert counted >= cfg['ckpts'][-1]
@@ -359,4 +412,5 @@ if __name__ == '__main__':
     cli.add_argument('--target', choices=list(STAGES), default='main', help='reference base: stage1 = end of Dolma 3 pre-training, main = released base')
     cli.add_argument('--spike-scale', type=float, default=0., help='spike penalty gradient / NLL gradient at step 1; 0 = off')
     cli.add_argument('--mixed-chat', action='store_true', help='wrap alternate Dolma rows in the Instruct template, loss on document content only')
-    a = cli.parse_args(); main(a.lr, a.shrink, a.max_targets, a.smoke, a.schedule, a.data, a.target, a.spike_scale, a.mixed_chat)
+    cli.add_argument('--l2-ratio', type=float, default=0., help='coupled L2 on block matrices; penalty/NLL gradient RMS per matrix type just after warmup')
+    a = cli.parse_args(); main(a.lr, a.shrink, a.max_targets, a.smoke, a.schedule, a.data, a.target, a.spike_scale, a.mixed_chat, a.l2_ratio)
