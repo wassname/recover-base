@@ -67,14 +67,15 @@ def weight_stats(named, w0):
     return {k: (math.sqrt(d2[k]/n2[k]), math.sqrt(w2[k]/n2[k]), n2[k]) for k in n2}
 
 
-def lr_at(step, peak, steps):
-    return peak * step / WARMUP if step <= WARMUP else peak * 0.5 * (1 + math.cos(math.pi * min(1., (step - WARMUP) / (steps - WARMUP))))
+def lr_at(step, peak, steps, schedule):
+    if step <= WARMUP or schedule == 'constant': return peak * min(1., step / WARMUP)
+    return peak * 0.5 * (1 + math.cos(math.pi * min(1., (step - WARMUP) / (steps - WARMUP))))
 
 
-def main(lr, wd, max_targets, smoke):
+def main(lr, wd, max_targets, smoke, schedule):
     if smoke: rc.setup_smoke(); globals()['WARMUP'] = 2
     cfg = rc.CFG; cfg['ckpts'] = tuple(c for c in cfg['ckpts'] if c <= max_targets) if not smoke else cfg['ckpts']
-    name = f'run-full-lr{lr:g}' + (f'-wd{wd:g}' if wd else '') + f'-{max_targets//10**6}M-shuf'
+    name = f'run-full-lr{lr:g}' + ('-const' if schedule == 'constant' else '') + (f'-wd{wd:g}' if wd else '') + f'-{max_targets//10**6}M-shuf'
     out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / name; out.mkdir(parents=True, exist_ok=True)
     ckdir = out.parent / 'ckpt' / name; torch.manual_seed(717)
     def log(s):
@@ -84,7 +85,7 @@ def main(lr, wd, max_targets, smoke):
         f'argv: `{shlex.join(sys.argv)}`\n\n' + rc.config_table({
             'trained': 'every weight: blocks, lm_head, embeddings, norm gains', 'precision': 'bf16 weights, grads and Adam moments; Kahan-compensated weight updates (bf16 buffer)',
             'optimizer': f'AdamW peak lr {lr:g}, betas {BETAS}, weight_decay {wd:g} (decoupled), grad clip 1.0',
-            'schedule': f'{WARMUP}-step linear warmup, then cosine to 0 at {cfg["ckpts"][-1]/1e6:g}M targets',
+            'schedule': f'{WARMUP}-step linear warmup, then ' + ('constant' if schedule == 'constant' else f'cosine to 0 at {cfg["ckpts"][-1]/1e6:g}M targets'),
             'batch': f'{rc.ROWS_PER_STEP} x 2048-token rows per step', 'row order': 'shuffled (seed 717), as run-plain-shuf',
             'checkpoints (targets)': ', '.join(f'{c/1e6:g}M' for c in cfg['ckpts']), 'checkpoint dir': f'`{ckdir}` (not retrieved)', 'seed': 717}) + '\n\n'
         + rc.MONITOR_DOC
@@ -92,12 +93,12 @@ def main(lr, wd, max_targets, smoke):
         'TODO validate (55%): KL gap closed and calibrated KL gap closed exceed run-plain-shuf at the same targets (56.0% KL at 1M, 55.0% at 4M).\n\n'
         'SHOULD [training objective]: held-out Dolma NLL falls below Instruct\'s and stays down. ELSE the LR is too high for full fine-tuning.\n\n'
         'SHOULD [Kahan-compensated bf16]: step move (of the stored bf16 weights) falls with lr but stays > 0 up to the last row. ELSE updates are lost to rounding.')
-    if not (out/'timing.tsv').exists(): train(out, ckdir, log, lr, wd)
+    if not (out/'timing.tsv').exists(): train(out, ckdir, log, lr, wd, schedule)
     score(out, ckdir, log)
     shutil.rmtree(ckdir)  # 14.6 GB each; scores, monitor and demo are the record
 
 
-def train(out, ckdir, log, peak, wd):
+def train(out, ckdir, log, peak, wd, schedule):
     cfg = rc.CFG; dev = cfg['device']; data = cfg['data']
     x, mask = (np.load(data/p, mmap_mode='r') for p in ('train.npy', 'targets.npy')); assert mask.sum() == cfg['targets']
     model = cfg['load_chat']().to(dev, torch.bfloat16); named = [(n, p) for n, p in model.named_parameters()]
@@ -132,7 +133,7 @@ def train(out, ckdir, log, peak, wd):
             loss = sum(checkpoint(token_loss, h[i:i+256], y[i:i+256], use_reentrant=False) for i in range(0, len(y), 256))
             (loss/n).backward(); step_nll += loss.item()
         norm = torch.nn.utils.clip_grad_norm_([p for _, p in named], 1.0, error_if_nonfinite=True); win.add(step_nll, n, norm.item())
-        lr = lr_at(step, peak, max(steps, WARMUP+1)); mon = step % cfg['mon_every'] == 0 or step == steps
+        lr = lr_at(step, peak, max(steps, WARMUP+1), schedule); mon = step % cfg['mon_every'] == 0 or step == steps
         moved = adamw_kahan(named, state, lr, step, wd, measure=mon); counted += n
         if mon:
             m = rc.monitor(model, probe); ws = weight_stats(named, w0); tn, gm, gx, clip = win.row()
@@ -181,4 +182,5 @@ def score(out, ckdir, log):
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(); cli.add_argument('--lr', type=float, default=1e-5); cli.add_argument('--wd', type=float, default=0.)
     cli.add_argument('--max-targets', type=int, default=4_000_000); cli.add_argument('--smoke', action='store_true')
-    a = cli.parse_args(); main(a.lr, a.wd, a.max_targets, a.smoke)
+    cli.add_argument('--schedule', choices=['cosine', 'constant'], default='cosine')
+    a = cli.parse_args(); main(a.lr, a.wd, a.max_targets, a.smoke, a.schedule)

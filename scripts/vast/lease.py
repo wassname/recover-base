@@ -52,11 +52,11 @@ def offer_query(min_ram=79000):  # Blackwell RTX PRO 6000 (compute 12.0, 96 GB) 
 
 
 class Lease:
-    def __init__(self, method, lam_scale=1.0, max_targets=None, lr=1e-5):
-        self.lam_scale, self.max_targets, self.lr = lam_scale, max_targets, lr
+    def __init__(self, method, lam_scale=1.0, max_targets=None, lr=1e-5, schedule='cosine'):
+        self.lam_scale, self.max_targets, self.lr, self.schedule = lam_scale, max_targets, lr, schedule
         if method == 'full':  # run_full.py: full fine-tuning, ~75 GB + activations
             assert max_targets, 'full needs --max-targets (the cosine schedule ends there)'
-            method_dir = f'full-lr{lr:g}-{max_targets//10**6}M-shuf'
+            method_dir = f'full-lr{lr:g}' + ('-const' if schedule == 'constant' else '') + f'-{max_targets//10**6}M-shuf'
         else: method_dir = method + (f'-x{lam_scale:g}' if lam_scale != 1.0 else '') + (f'-{max_targets//10**6}M' if max_targets else '') + '-shuf'  # run_curve.SHUFFLE
         self.method, self.run_name, self.label = method, f'run-{method_dir}', f'rb-olmo-{method_dir}'
         self.out = ROOT/'outputs/olmo/lease'/method_dir; self.out.mkdir(parents=True, exist_ok=True)
@@ -157,7 +157,7 @@ class Lease:
 
     def start(self):
         cmd = f'cd {REMOTE} && HF_HOME=/workspace/hf HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false .venv/bin/python -u ' + (
-            f'scripts/olmo/run_full.py --lr {self.lr} --max-targets {self.max_targets}' if self.method == 'full' else
+            f'scripts/olmo/run_full.py --lr {self.lr} --schedule {self.schedule} --max-targets {self.max_targets}' if self.method == 'full' else
             f'scripts/olmo/run_curve.py {self.method} --lam-scale {self.lam_scale}' + (f' --max-targets {self.max_targets}' if self.max_targets else ''))
         run = f'{REMOTE}/outputs/olmo/{self.run_name}'
         script = f'set +e; mkdir -p {run}; {cmd} >> {run}/job.log 2>&1; echo $? > {run}/job.exit'
@@ -240,5 +240,5 @@ class Lease:
 
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(); cli.add_argument('method', choices=['plain', 'head', 'l2', 'l2loss', 'l2dec', 'l2full', 'full']); cli.add_argument('--attach', action='store_true'); cli.add_argument('--lam-scale', type=float, default=1.0); cli.add_argument('--max-targets', type=int, default=None)
-    cli.add_argument('--lr', type=float, default=1e-5, help='full: peak LR')
-    a = cli.parse_args(); Lease(a.method, a.lam_scale, a.max_targets, a.lr).run(a.attach)
+    cli.add_argument('--lr', type=float, default=1e-5, help='full: peak LR'); cli.add_argument('--schedule', choices=['cosine', 'constant'], default='cosine')
+    a = cli.parse_args(); Lease(a.method, a.lam_scale, a.max_targets, a.lr, a.schedule).run(a.attach)
