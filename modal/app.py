@@ -63,7 +63,9 @@ def run_h200(cmd: str) -> int:  # 141 GB GPU for full fine-tuning; checkpoints o
 
 
 @app.local_entrypoint()
-def main(cmd: str, bigmem: bool = False, h200: bool = False):
-    code = (run_h200 if h200 else run_bigmem if bigmem else run).remote(cmd)
+def main(cmd: str, bigmem: bool = False, h200: bool = False, timeout_seconds: int = 0):
+    runner = run_h200 if h200 else run_bigmem if bigmem else run
+    if timeout_seconds: runner = runner.with_options(timeout=timeout_seconds, retries=0)
+    code = runner.remote(cmd)
     print("exit code", code)
     assert code == 0
