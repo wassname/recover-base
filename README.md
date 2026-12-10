@@ -54,6 +54,36 @@ With tenfold weaker L2 we ran all the way to 40M targets. We evaluated the same 
 
 <!-- Figures and longer-run comparisons drafted by Pi/OpenAI. -->
 
+### Breaking the 4M collapse: deduplicated data, 65k-token cosine batches, and testing diagonal K-FAC
+
+<!-- Drafted by Pi/Gemini-4-Neon, 2026-12-10. -->
+
+Auditing the collapsing 40M run exposed three concrete causes:
+
+1. **Row-sparsity (Hoyer) blowup:** calibrating Hoyer near its flat maximum (`H ≈ 0.991`) locked in large multipliers (`7.5` on `gate_proj`), creating positive feedback where its gradient grew to `39%` of the NLL gradient. Every matrix type with Hoyer moved away from Base in direction (`1.014–1.160`); every matrix type without Hoyer stayed near `1.000`.
+2. **Tiny clipped batches at constant LR:** 4 rows/step (`8k` tokens) clipped `100%` of steps and drifted to `‖ΔW‖/‖W₀‖ = 0.30` at constant `lr = 1e-5`.
+3. **Hidden duplicates and source skew in Dolma 3:** `13.3%–14.2%` of 64-token blocks in our first two Dolma 3 samples were exact duplicates (98% repeated *inside* individual `.jsonl.zst` shards), and the 128-shard draw over-sampled science PDFs (`23%` vs `13.6%`), under-sampled code (`3.1%` vs `6.9%`), and omitted RedPajama (`0%`).
+
+Fixing all three together — dropping Hoyer, deduplicating Dolma 3 (`0.0055%` block duplicates) with exact OLMo 3 Table 4 source shares (`scripts/olmo/prepare_dolma_dedup.py`), scaling to 32 rows/step (`65k` tokens, `0%` clipped) with cosine LR `3e-5 → 2e-6`, adding **diagonal K-FAC curvature-weighted L2** (`λ √(g_i a_j) W_ij` calibrated to `8%` of `‖∇NLL‖`, with radial projection on the six normalized block types to test smoothing steep pre-training-NLL directions), and using 25% clean-cut chat wrapping — eliminated the collapse. Every plain-text, hidden-state, and per-type weight metric improved monotonically at all seven checkpoints through **40M targets**:
+
+![Comparison of prior 40M collapse against the deduplicated 32-row diagonal K-FAC flagship (40M) and its matched zero-K-FAC control (16M).](docs/results/olmo-flagship40m-comparison.png)
+
+| Model (evaluated against stage-1 Base) | Mixed-source KL gap closed↑ | WikiText KL gap closed↑ (cal↑) | WikiText hidden-state gap closed↑ (E/M/L) | `gate_proj` norm / Instruct |
+|:--|--:|--:|:--|--:|
+| Chat model (Instruct) | 0.0% | 0.0% (0.0%) | 0.0% | 1.000 |
+| Prior 40M best (4M; 13.3% dup, 4-row, Hoyer) | 49.6% | 54.0% (—) | 18.9% | 0.989 |
+| Prior 40M end (40M) | 23.0% | 32.8% (—) | 1.4% | 0.907 |
+| Flagship at 16M (dedup Table-4, 32-row, diag K-FAC `r=0.08`) | 53.9% | 58.6% (51.5%) | 22.3% (10/24/28%) | 0.982 |
+| Matched no-K-FAC at 16M (identical data/batch/LR, `r=0`) | 53.9% | 58.5% (51.3%) | 22.3% (10/24/28%) | 1.000 |
+| **Flagship at 40M (dedup Table-4, 32-row, diag K-FAC `r=0.08`)** | **56.2%** | **60.2% (53.3%)** | **23.4% (11/25/29%)** | **0.971** |
+| OLMo 3 released base (`main`, later pre-training stage) | — | 63.0% | 33.0% | 0.964 |
+
+On the 1,000-document six-source set, Flagship 40M reduced KL to Base from `0.8876` to `0.3887` (`−0.0590` nats vs the prior 4M best, 95% paired-doc CI `[−0.0622, −0.0561]`), improving every source (`common_crawl 54.9%`, `olmocr_science_pdfs 62.8%`, `stack_edu 55.9%`, `finemath 59.4%`, `rpj 62.6%`, `dolma1_7 58.0%`). All 11 plain-text demos lost `<|im_end|>` triggers and matched stage-1 Base style.
+
+**Did diagonal K-FAC drive the gain?** In the step-for-step matched 16M control (`r=0` vs `r=0.08`, identical deduplicated data, batch size, LR schedule, and chat wrap), plain AdamW reached `0.4096` (`53.86%`) against diagonal K-FAC's `0.4089` (`53.93%`) — a small, consistent positive edge for diagonal K-FAC (`−0.00066` nats KL, 95% doc CI `[−0.00123, −0.00018]`; NLL `−0.00085`, CI `[−0.00164, −0.00016]`; `gate_proj` norm moved toward Base from `1.000` to `0.982` without hurting direction). Almost all of the functional breakthrough (~98%) came from removing Hoyer, deduplicating and source-balancing Dolma 3, and scaling to unclipped 65k-token cosine batches.
+
+**What still remains open:** even at 40M, mean block weight-direction progress toward stage-1 Base is only `+0.04%` (`trunk` distance `0.992`), and inside the chat template the `3e-5` 40M checkpoint still refuses the break-in prompt (a hotter `6e-5` run with 50% chat wrapping dropped both assistant identity and lock refusal at 16M–32M, at a ~4-point plain-text KL cost). Checkpoint tables: [Flagship 40M](docs/results/olmo-scores/flagship40m-dedup-kfac008-curve.tsv), [matched no-K-FAC 16M](docs/results/olmo-scores/dedup16m-nokfac-curve.tsv), [training script](scripts/olmo/run_moonshot.py).
+
 ## What the demos show
 
 On plain prompts the trained model writes like a base model, as Morris's model does. Asked "Hi! what's your name?" with no chat template, the chat model ends its turn at once, and the trained model writes a web-style self-introduction as the base does. All eleven plain prompts are in [Demos: plain prompts](#demos-plain-prompts).
@@ -71,8 +101,7 @@ So this recipe recovers base-model behavior on plain text for a few dollars. It 
 ## Limits
 
 - The target is the end of pre-training. OLMo 3's released base had two more training stages after it, and by our measures it is itself only part of the way to the target (table above).
-- Training used 8,192 tokens per step. OLMo 3's pre-training used 4.19M.
-- The Dolma 3 sample came from 64 of 6,081 files, with each document cut at 2,048 tokens. It has too little code and no math.
+- The earlier runs used 8,192 tokens per step on 64 shards with `13%–14%` intra-shard duplicates and skewed source shares; the Flagship 40M follow-up fixes those (`65k` tokens/step, deduplicated 140 shards matching OLMo 3 Table 4), though OLMo 3's pre-training still used 4.19M tokens/step over 6T tokens.
 - Each curve is one training run, scored on 60 articles. Differences under about 1 point are noise.
 
 ## Run it, and the full research archive

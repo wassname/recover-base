@@ -236,3 +236,17 @@ Observed: **every plain-text, hidden-state, and per-type weight metric improved 
 Next: step-for-step matched 16M zero-K-FAC control (`--l2-ratio 0.0`, `ap-IVWwFntgl33iG4ob7ItpYK`, ~$5.50) to isolate diagonal K-FAC's exact contribution before updating `README.md`.
 
 Records: [checkpoint curve](docs/results/olmo-scores/flagship40m-dedup-kfac008-curve.tsv), audit `slop/audits/flagship40m.md`, Modal `ap-kDevkLw1hv9nStOcn0XXUz`, commit `da3164b`. Saved `best-mix-model` (40,037,091) and `final-model` verified on Volume `recover-base`. — Pi/Gemini-4-Neon
+
+## 2026-12-10 — Matched 16M zero-K-FAC control on `data-dedup40m`: data + batch/LR drove ~98% of the gain; diagonal K-FAC adds a small positive edge
+
+Ran `--l2-ratio 0.0` (plain bf16 Kahan-Adam, no K-FAC, no radial projection) on the exact same `data-dedup40m` rows, 32-row batch, 25% clean-cut chat wrap, and 40M cosine LR schedule (`--schedule-targets 40000000`, stopping at 16M, identical LR at every step 1..245).
+
+Observed at 16,028,006 targets (`r=0.0` vs Flagship `r=0.08` diagonal K-FAC + 6-type projection):
+- `stage1-eval-1000` mixed KL: `0.4096 (53.86%)` vs `0.4089 (53.93%)`; paired doc bootstrap `K-FAC − plain` = `−0.00066` nats, 95% CI `[−0.00123, −0.00018]` (NLL `−0.00085`, CI `[−0.00164, −0.00016]`; one seed).
+- WikiText test KL: `58.5%` (cal `51.3%`) vs `58.6%` (cal `51.5%`); hidden-state gap closed: `22.3%` (`E 10.2 / M 23.8 / L 28.2%`) vs `22.3%` (`E 10.3 / M 23.7 / L 28.2%`).
+- Chat first-token KL: `50.6%` vs `52.3%` (`p_eos 0.032` vs `0.035`); mean direction progress: `+0.02%` vs `+0.02%`.
+- Weight norm: `gate_norm 1.0001` (`trunk dist 1.0000`) without K-FAC vs `0.9818` (`trunk dist 0.9950`) with K-FAC.
+
+Conclusion: **deduplicating Dolma 3 (`13.3% → 0.0055%`) + matching Table-4 source proportions + 32-row unclipped cosine training + removing Hoyer** accounted for almost the entire plain-text and hidden-state breakthrough (`49.6% → 56.2%` mixed KL, `54.0% → 60.2%` WikiText, `18.9% → 23.4%` hidden). Diagonal K-FAC at `r=0.08` was cleanly beneficial (no harm, small positive KL/NLL edge, shrinks `gate_proj` toward Base), not the main driver at this gentle strength.
+
+Records: [curve](docs/results/olmo-scores/dedup16m-nokfac-curve.tsv), Modal `ap-IVWwFntgl33iG4ob7ItpYK`, commit `8b848c6`. — Pi/Gemini-4-Neon
