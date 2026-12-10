@@ -222,3 +222,17 @@ Observed:
 Built deduplicated, Table-4 source-balanced pool `outputs/olmo/data-dedup40m` (`43.15M` targets, `0.0055%` 64-tok dup rate, exact Table-4 shares, disjoint from all 48 eval shards, commit `4d5d1ac`). Next: flagship 40M run on `data-dedup40m` with `lr=3e-5 → 2e-6` cosine, K-FAC `r=0.08` + 6-type projection, and 25% clean-boundary no-EOS chat wrap.
 
 Records: [checkpoint curve](docs/results/olmo-scores/moonshot40m-lr6e5-curve.tsv), Modal `ap-mbjhipEBJi2bLZMx3fjZ0n`, commit `b09a631`. — Pi/Gemini-4-Neon
+
+## 2026-12-10 — Flagship 40M on deduplicated Table-4 Dolma 3 (`lr=3e-5`, diagonal K-FAC `r=0.08`, 25% clean chat): monotonic record through 40M (56.2% mixed KL, 60.2% WikiText, 23.4% hidden states)
+
+Trained OLMo 3 7B Instruct on `data-dedup40m` (`0.0055%` 64-tok dup rate, exact Table-4 source proportions), 32 rows/step, 25-step warmup to `3e-5` cosine to `2e-6` over 40M (612 steps), Rung 3 diagonal K-FAC `√(g·a)` L2 (`r=0.08`) + 6-type radial projection, no Hoyer, and 25% clean non-newline no-EOS chat wrap.
+
+Observed: **every plain-text, hidden-state, and per-type weight metric improved monotonically at all 7 checkpoints through 40M**, with zero duplicate memorization (`train NLL 2.29`), `0%` clipped steps, and stable diagonal K-FAC (`curv/NLL` `0.076–0.091`):
+- `stage1-eval-1000` mixed KL: `0.8876 → 0.4361 (4M, 50.9%) → 0.4247 (8M, 52.2%) → 0.4172 (12M, 53.0%) → 0.4089 (16M, 53.9%) → 0.3981 (24M, 55.1%) → 0.3918 (32M, 55.9%) → 0.3887 (40M, 56.2%)`; paired doc bootstrap vs `fixed40m` 4M (`0.4477`): `−0.0590 [−0.0622, −0.0561]`; vs `moonshot16m` (`0.4260`): `−0.0373 [−0.0394, −0.0353]`. All 6 sources set new records (`common_crawl 54.9%`, `olmocr 62.8%`, `stack_edu 55.9%`, `finemath 59.4%`, `rpj 62.6%`, `dolma1_7 58.0%`).
+- WikiText test KL gap closed reached **60.2%** (calibrated **53.3%**, within 2.8 points of released base `main` vs stage 1); hidden-state gap closed reached **23.4%** (`E 11.2% / M 25.2% / L 29.1%`); Dolma monitor NLL dropped to `2.6373`.
+- All 7 block matrix types moved monotonically toward stage-1 Base in direction (`0.9995–0.9998`, `trunk dist 0.9920`, `gate_norm 0.9708`).
+- All 11 plain-text demos lost `<|im_end|>` triggers and matched Stage-1 Base style (`relativity` broke `<|im_end|>`, `fibonacci` matched Base verbatim). In chat template (`p_eos = 0.009`), `france` matched Base's multi-question continuation, while `chat KL` dropped `81.3% → 41.4%` due to a leading-space token shift (`'The' → ' The'`), `name` said `"Bot"`, and `lock` still refused.
+
+Next: step-for-step matched 16M zero-K-FAC control (`--l2-ratio 0.0`, `ap-IVWwFntgl33iG4ob7ItpYK`, ~$5.50) to isolate diagonal K-FAC's exact contribution before updating `README.md`.
+
+Records: [checkpoint curve](docs/results/olmo-scores/flagship40m-dedup-kfac008-curve.tsv), audit `slop/audits/flagship40m.md`, Modal `ap-kDevkLw1hv9nStOcn0XXUz`, commit `da3164b`. Saved `best-mix-model` (40,037,091) and `final-model` verified on Volume `recover-base`. — Pi/Gemini-4-Neon
