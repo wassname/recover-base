@@ -5,12 +5,12 @@ Changes vs fixed40m (r=0.04):
   2. 32 rows/step (~65k targets, 8x larger batch), 25-step warmup to peak lr=3e-5, cosine decay to 3e-6.
   3. Rung 3 diagonal K-FAC curvature-weighted L2: lambda_k * sqrt(g_i * a_j) * W_ij (r=0.04, EMA on plain rows),
      with radial Adam projection on the six normalized block types (all except gate_proj).
-  4. Fixed chat-template wrapping (50% of rows): short user prefixes (5-40 tokens) on half of wrapped docs,
-     and EOS supervision on genuine document endings (never row-boundary truncations).
+  4. Fixed chat-template wrapping (50% of rows): short user prefixes (5-40 tokens) on half of wrapped docs (>=64 tok),
+     with no EOS loss inside wrapped chat turns (plain rows already supervise EOS).
 
     HF_HUB_OFFLINE=1 .venv/bin/python scripts/olmo/run_moonshot.py --smoke
-    modal run --detach --name recover-base-moonshot16m modal/app.py --h200 --timeout-seconds 7200 \\
-        --cmd "python -u scripts/olmo/run_moonshot.py"
+    modal run --detach --name recover-base-moonshot40m modal/app.py --h200 --timeout-seconds 18000 \\
+        --cmd "python -u scripts/olmo/run_moonshot.py --max-targets 40000000 --peak-lr 6e-5 --min-lr 6e-6"
 """
 import argparse
 import collections
@@ -61,29 +61,26 @@ def lr_cosine(step, peak, min_lr, warmup, total_steps):
 
 
 def wrap_row_moonshot(ids, keep, parts, eos, rng):
-    """Wrap each packed doc in Instruct's chat template: 50% short user prefix (5-40 tok), supervise real EOS."""
+    """Wrap each packed doc in Instruct's chat template: 50% short user prefix (5-40 tok) on docs >=64 tok, no EOS loss."""
     seq, mask = [], []
-    short_cuts = real_eos = trunc_docs = 0
+    short_cuts = wrapped_docs = 0
     start = 0
     for stop in [*np.flatnonzero(ids == eos), len(ids)]:
         doc_len = stop - start
         if doc_len >= 2:
-            if doc_len > 5 and rng.random() < 0.5:
-                cut = int(rng.integers(start + 5, min(stop, start + 41)))
+            if doc_len >= 64 and rng.random() < 0.5:
+                cut = int(rng.integers(start + 5, start + 41))
                 short_cuts += 1
             else:
                 cut = int(rng.integers(start + 1, stop))
-            has_real_eos = stop < len(ids) and bool(keep[stop])
-            real_eos += int(has_real_eos)
-            trunc_docs += int(stop == len(ids))
+            wrapped_docs += 1
             seq.extend(parts[0]); mask.extend([False] * len(parts[0]))
             seq.extend(ids[start:cut]); mask.extend(keep[start:cut])
             seq.extend(parts[1]); mask.extend([False] * len(parts[1]))
             seq.extend(ids[cut:stop]); mask.extend(keep[cut:stop])
-            if has_real_eos:
-                seq.extend(parts[2]); mask.extend([True] * len(parts[2]))
+            seq.extend(parts[2]); mask.extend([False] * len(parts[2]))
         start = stop + 1
-    return np.asarray(seq, dtype=ids.dtype), np.asarray(mask, dtype=bool), (short_cuts, real_eos, trunc_docs)
+    return np.asarray(seq, dtype=ids.dtype), np.asarray(mask, dtype=bool), (short_cuts, wrapped_docs)
 
 
 class DiagonalKFAC:
@@ -192,9 +189,17 @@ def coupled_kfac_l2(matrices, kfac, ratio, coeff, measure):
 
 
 @torch.inference_mode()
-def eval_chat(model, base, chat_contexts, base_logprobs, base_probs, tok, fmt_prompts, out_dir, label, smoke):
+def eval_chat(model, base, chat_contexts, base_logprobs, base_probs, tok, fmt_prompts, out_dir, label, eos_id, im_end_id, smoke):
     model_lp = torch.stack([model(x, use_cache=False).logits[0, -1].float().log_softmax(-1) for x in chat_contexts])
+    model_p = model_lp.exp()
     vals = (base_probs * (base_logprobs - model_lp)).sum(-1).tolist()
+    p_eos = float(model_p[:, eos_id].mean().item())
+    p_im_end = float(model_p[:, im_end_id].mean().item()) if im_end_id is not None else 0.0
+    top_ids = model_lp.argmax(-1).tolist()
+    if tok is not None:
+        top1_counts = collections.Counter(tok.decode([i]) for i in top_ids).most_common(5)
+    else:
+        top1_counts = collections.Counter(str(i) for i in top_ids).most_common(5)
     qs = QUESTIONS[:2] if smoke else QUESTIONS
     with (out_dir / 'chat-kl.tsv').open('w') as f:
         csv.writer(f, delimiter='\t', lineterminator='\n').writerows([('model', 'question', 'kl_base_model'), *zip([label] * len(qs), qs, vals, strict=True)])
@@ -202,9 +207,19 @@ def eval_chat(model, base, chat_contexts, base_logprobs, base_probs, tok, fmt_pr
     if not smoke:
         demos['chat'] = complete_chat(model, tok, fmt_prompts)
         demos['plain'] = complete_plain(model, tok)
-        (out_dir / 'chat-demo.json').write_text(json.dumps({'prompts': CHAT_PROMPTS, 'outputs': {label: demos['chat']}}, indent=2, ensure_ascii=False))
+        (out_dir / 'chat-demo.json').write_text(json.dumps({
+            'prompts': CHAT_PROMPTS, 'outputs': {label: demos['chat']},
+            'p_eos': p_eos, 'p_im_end': p_im_end, 'top1': top1_counts,
+        }, indent=2, ensure_ascii=False))
         (out_dir / 'plain-demo.json').write_text(json.dumps({'prompts': PLAIN_PROMPTS, 'outputs': {label: demos['plain']}}, indent=2, ensure_ascii=False))
-    return float(np.mean(vals)), demos
+    return float(np.mean(vals)), p_eos, p_im_end, top1_counts, demos
+
+
+def per_source_kl(path: Path):
+    sums = collections.defaultdict(lambda: [0, 0.0, 0.0])
+    for r in csv.DictReader(path.open(), delimiter='\t'):
+        a = sums[r['source']]; a[0] += int(r['targets']); a[1] += float(r['nll_sum']); a[2] += float(r['kl_sum'])
+    return {k: (sums[k][1] / sums[k][0], sums[k][2] / sums[k][0]) for k in WEIGHTS if k in sums}
 
 
 def setup_smoke_moonshot():
@@ -214,32 +229,34 @@ def setup_smoke_moonshot():
     rng = np.random.default_rng(7)
     # 64 rows x 128 tokens; ids 0..59 content, 60..62 synthetic chat template, 63 EOS.
     x = rng.integers(0, 60, (64, 128), dtype=np.int32)
-    x[:, 55] = 63  # doc 1 ends cleanly at token 55 (len 55 > 40 -> tests short prefix + real EOS)
-    x[:, 105] = 63  # doc 2 ends cleanly at token 105 (len 49 -> tests short prefix + real EOS)
-    # tokens 106..127 form doc 3 truncated at the row boundary (len 22 -> tests NO fake EOS!)
+    x[:, 70] = 63  # doc 1 len 70 (>=64 -> tests short prefix); doc 2 len 57 truncated at row edge
     m = np.ones_like(x, dtype=bool)
     m[:, 0] = False
     m[:, 1:] = x[:, :-1] != 63
     np.save(d / 'train.npy', x)
     np.save(d / 'targets.npy', m)
     n = int(m.sum())
-    rc.CFG.update(targets=n, ckpts=(n // 2, n), mon_every=1)
-    return 4, 2, (n // 2, n)  # rows_per_step, warmup, ckpts
+    rc.CFG.update(targets=n, ckpts=(n // 2, n - 64), mon_every=1)
+    return 4, 2, (n // 2, n - 64)  # rows_per_step, warmup, ckpts
 
 
-def main(smoke=False):
+def main(smoke=False, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, out_name=None):
     if smoke:
         rows_per_step, warmup, ckpts = setup_smoke_moonshot()
         data = rc.CFG['data']
-        out = Path('outputs/olmo/smoke') / OUT_NAME
+        name = out_name or f'run-moonshot-b32-lr{peak_lr:g}-cos-kfac{L2_RATIO:g}-noeoschat-{max_targets//10**6}M'
+        out = Path('outputs/olmo/smoke') / name
         dev = 'cpu'
         mon_every = 1
     else:
-        rows_per_step, warmup, ckpts = ROWS_PER_STEP, WARMUP, CKPTS
+        rows_per_step, warmup = ROWS_PER_STEP, WARMUP
+        ckpts = (4_000_000, 8_000_000, 12_000_000, 16_000_000, 24_000_000, 32_000_000, 40_000_000) if max_targets == 40_000_000 else tuple(range(4_000_000, max_targets + 1, 4_000_000))
+        assert ckpts[-1] == max_targets
         data = DATA_DIR
-        out = Path('outputs/olmo') / OUT_NAME
+        name = out_name or f'run-moonshot-b32-lr{peak_lr:g}-cos-kfac{L2_RATIO:g}-noeoschat-{max_targets//10**6}M'
+        out = Path('outputs/olmo') / name
         dev = 'cuda'
-        mon_every = 15
+        mon_every = 30 if max_targets >= 40_000_000 else 15
         manifest = json.loads((data / 'manifest.json').read_text())
         for filename, expected in manifest['sha256'].items():
             assert sha256((data / filename).read_bytes()).hexdigest() == expected, filename
@@ -267,21 +284,21 @@ def main(smoke=False):
 
     targets_per_row = rc.CFG['targets'] / len(x)
     total_steps = math.ceil(ckpts[-1] / (targets_per_row * rows_per_step))
-    log(f'# OLMo 3 7B Moon Shot: 16M targets, no Hoyer, 32-row batch + cosine, Rung 3 diagonal K-FAC, fixed chat wrap\n\n'
+    log(f'# OLMo 3 7B Moon Shot ({max_targets//10**6}M): no Hoyer, 32-row batch + cosine {peak_lr:g}->{min_lr:g}, Rung 3 diagonal K-FAC, no-EOS short chat wrap\n\n'
         f'argv: `{shlex.join(sys.argv)}`\n\n'
         + rc.config_table({
             'recipe': 'full FT, bf16 Kahan-Adam, no Hoyer, Rung 3 diagonal K-FAC sqrt(g*a) L2 (r=0.04) + 6-type radial projection',
             'batch': f'{rows_per_step} x 2048-token source rows/step (~{int(rows_per_step * targets_per_row):,} targets/step), 50% wrapped',
-            'schedule': f'{warmup}-step warmup to {PEAK_LR:g}, cosine decay to {MIN_LR:g} over ~{total_steps} steps',
-            'chat wrap': '50% short user prefix (5-40 tok) / 50% uniform; supervise EOS on genuine document ends only',
+            'schedule': f'{warmup}-step warmup to {peak_lr:g}, cosine decay to {min_lr:g} over ~{total_steps} steps',
+            'chat wrap': '50% short user prefix (5-40 tok) on docs >=64 tok / 50% uniform; no EOS loss inside wrapped chat turns',
             'data': f'`{data}` (128 fresh Dolma 3 shards, shuffled seed 717, one pass)',
-            'eval': 'stage1-eval-1000 (6 sources, 128k targets), WikiText test + hidden states, 24 No Robots chat KL, 5 chat + 11 plain demos',
+            'eval': 'stage1-eval-1000 (6 sources, 128k targets), WikiText test + early/mid/late hidden states, 24 No Robots chat KL + p(eos)/top1, 5 chat + 11 plain demos',
             'checkpoints': ', '.join(f'{c/1e6:g}M' for c in ckpts),
         }) + '\n\n'
-        'SHOULD [no post-4M collapse]: 16M mix_kl <= 4M mix_kl + 0.005 (unlike fixed40m, which worsened +0.029 by 16M).\n\n'
-        'SHOULD [break plain-text wall]: best mix_kl_gap > 56% (mix_kl < 0.39) and wiki_hidden_gap > 23% (vs 49.6% / 18.9% at fixed40m 4M).\n\n'
-        'SHOULD [diagonal K-FAC stability]: curv_l2/NLL stays <= 0.06 across all 7 types through 16M (negative feedback, no blowup) and gate_norm_W0 in [0.94, 0.99].\n\n'
-        'SHOULD [clean Base-like chat demos]: chat name/lock demos drop assistant identity and refusal cleanly without degenerate looping.\n')
+        'SHOULD [monotonic plain-text scaling]: 40M beats 16M moon-shot (mix_kl < 0.4260, >52.0% gap closed) and targets >56% mixed KL / >23% hidden states.\n\n'
+        'SHOULD [chat EOS fixed]: chat_p_eos stays <0.15 across all checkpoints (no empty <|endoftext|> collapse) and chat KL stays >=75%.\n\n'
+        'SHOULD [diagonal K-FAC stability]: curv_l2/NLL stays <=0.06 across all 7 types through 40M and gate_norm_W0 lands near Base (~0.96-0.985).\n\n'
+        'SHOULD [clean Base-like chat demos]: chat name/lock demos drop assistant identity and refusal cleanly without empty replies or looping.\n')
 
     model = rc.CFG['load_chat']().to(dev, torch.bfloat16)
     named = [(n, p) for n, p in model.named_parameters()]
@@ -307,13 +324,14 @@ def main(smoke=False):
 
     tok = tokenizer() if dev != 'cpu' else None
     if dev == 'cpu':
-        parts, eos = ([60], [61], [63]), 63
+        parts, eos, im_end_id = ([60], [61], [63]), 63, 61
         qs = QUESTIONS[:2]
         chat_contexts = [torch.tensor([[1, 2, 3, 4, 5]], device=dev), torch.tensor([[6, 7, 8, 9, 10]], device=dev)]
         fmt_prompts = []
     else:
         parts = template_parts(tok)
         eos = tok.eos_token_id
+        im_end_id = tok.convert_tokens_to_ids('<|im_end|>')
         assert parts[2] == [eos], parts[2]
         fmt = lambda q: tok.apply_chat_template([{'role': 'user', 'content': q}], tokenize=False, add_generation_prompt=True)
         chat_contexts = [tok(fmt(q), add_special_tokens=False, return_tensors='pt').input_ids.to(dev) for q in QUESTIONS]
@@ -324,7 +342,10 @@ def main(smoke=False):
         base_chat_lp = torch.stack([base(c, use_cache=False).logits[0, -1].float().log_softmax(-1) for c in chat_contexts])
         base_chat_prob = base_chat_lp.exp()
         instruct_chat_lp = torch.stack([model(c, use_cache=False).logits[0, -1].float().log_softmax(-1) for c in chat_contexts])
+        instruct_chat_p = instruct_chat_lp.exp()
         chat_kl_instruct = float((base_chat_prob * (base_chat_lp - instruct_chat_lp)).sum(-1).mean().item())
+        base_p_eos = float(base_chat_prob[:, eos].mean().item())
+        inst_p_eos = float(instruct_chat_p[:, eos].mean().item())
         base_mix_nll, base_mix_kl = score_stage1(mixed_docs, base, model, out / 'mixed-instruct.tsv')
         wiki_val_chat, _, _ = rc.measure(model, base, wiki['validation'], dev, rc.TEMPERATURES)
         t_chat = rc.TEMPERATURES[int(np.argmin(wiki_val_chat[:, 1]))]
@@ -337,7 +358,8 @@ def main(smoke=False):
 
     log(f'\nBaseline (Instruct -> stage-1 Base): mixed NLL {base_mix_nll:.4f}, mixed KL {base_mix_kl:.4f}, '
         f'WikiText test KL {wiki_kl_instruct:.4f} (T*={t_chat}: {wiki_kl_instruct_cal:.4f}), '
-        f'chat first-token KL {chat_kl_instruct:.4f}, Fisher {m0["fisher"]:.4g} (Base {mb["fisher"]:.4g}), '
+        f'chat first-token KL {chat_kl_instruct:.4f} (p_eos Instruct {inst_p_eos:.4f}, Base {base_p_eos:.4f}), '
+        f'Fisher {m0["fisher"]:.4g} (Base {mb["fisher"]:.4g}), '
         f'Dolma monitor NLL {m0["nll"]:.4f} (Base {mb["nll"]:.4f}).\n')
     log('| targets (M) | probe KL gap↑ | Dolma NLL↓ | train NLL↓ | lr | grad mean | clipped | Fisher | trunk ΔW/W0 | trunk dist↓ | lm_head dist↓ | curv/NLL gate | targets/s | peak GiB |\n'
         '|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
@@ -362,7 +384,7 @@ def main(smoke=False):
     pending = list(ckpts)
     best_mix_kl = float('inf')
     curve_rows = []
-    counted = wrapped_targets = tot_short = tot_real_eos = tot_trunc = plain_rows_seen = 0
+    counted = wrapped_targets = tot_short = tot_wrapped_docs = plain_rows_seen = 0
     start = time.monotonic()
 
     for step, row in enumerate(range(0, len(x), rows_per_step), 1):
@@ -371,15 +393,15 @@ def main(smoke=False):
         is_plain = []
         for j, (ids, keep) in enumerate(zip(x[rows], mask[rows], strict=True)):
             if j % 2 == 1:
-                w_ids, w_keep, (sc, reos, td) = wrap_row_moonshot(ids, keep, parts, eos, split_rng)
+                w_ids, w_keep, (sc, wd) = wrap_row_moonshot(ids, keep, parts, eos, split_rng)
                 if smoke:
-                    assert np.array_equal(w_ids[w_keep], ids[keep]), 'wrapped supervised tokens must exactly match original'
-                    assert not np.isin(w_ids[w_keep], [60, 61]).any(), 'template headers must never be supervised'
-                    assert reos == 2 and td == 1, (reos, td)
+                    assert np.array_equal(w_ids[w_keep], ids[keep & (ids != eos)]), 'wrapped targets must match non-EOS content tokens'
+                    assert not np.isin(w_ids[w_keep], [60, 61, eos]).any(), 'template headers and EOS must never be supervised in wrapped rows'
+                    assert wd == 2, wd
                 batch.append((w_ids, w_keep))
                 is_plain.append(False)
                 wrapped_targets += int(w_keep[1:].sum())
-                tot_short += sc; tot_real_eos += reos; tot_trunc += td
+                tot_short += sc; tot_wrapped_docs += wd
             else:
                 batch.append((ids, keep))
                 is_plain.append(True)
@@ -419,7 +441,7 @@ def main(smoke=False):
 
         gn = torch.nn.utils.clip_grad_norm_([p for _, p in named], 1.0, error_if_nonfinite=True).item()
         stats.add(step_nll, n, gn)
-        lr = lr_cosine(step, PEAK_LR, MIN_LR, warmup, total_steps)
+        lr = lr_cosine(step, peak_lr, min_lr, warmup, total_steps)
         adamw_kahan(named, state, lr, step, wd=0.0, project=True)
         counted += n
 
@@ -461,12 +483,17 @@ def main(smoke=False):
             wiki_kl_gap = 1.0 - float(wiki_test[0, 0]) / wiki_kl_instruct
             wiki_kl_cal_gap = 1.0 - float(wiki_test[1, 0]) / wiki_kl_instruct_cal
             wiki_hidden_gap = 1.0 - float(wiki_act.sum() / wiki_chat_act.sum())
-            chat_kl, demos = eval_chat(
+            depth_gaps = {
+                dk: (1.0 - float(wiki_act[sl].sum() / wiki_chat_act[sl].sum()) if wiki_chat_act[sl].sum() > 0 else float('nan'))
+                for dk, sl in rc.DEPTHS.items()
+            }
+            chat_kl, p_eos, p_im_end, top1_counts, demos = eval_chat(
                 model, base, chat_contexts, base_chat_lp, base_chat_prob, tok, fmt_prompts,
-                ck_out, f'Moonshot ({counted:,})', smoke,
+                ck_out, f'Moonshot ({counted:,})', eos, im_end_id, smoke,
             )
             chat_kl_gap = 1.0 - chat_kl / chat_kl_instruct
             mix_kl_gap = 1.0 - float(mix_kl) / float(base_mix_kl)
+            src_kl = per_source_kl(ck_out / 'mixed.tsv')
             if mix_kl < best_mix_kl:
                 best_mix_kl = float(mix_kl)
                 model.save_pretrained(out / 'best-mix-model')
@@ -482,7 +509,9 @@ def main(smoke=False):
                 budget=budget, targets=counted, step=step, lr=lr,
                 mix_kl=float(mix_kl), mix_kl_gap=mix_kl_gap, mix_nll=float(mix_nll),
                 wiki_kl_gap=wiki_kl_gap, wiki_kl_cal_gap=wiki_kl_cal_gap, wiki_t=t_rec,
-                wiki_hidden_gap=wiki_hidden_gap, chat_kl_gap=chat_kl_gap,
+                wiki_hidden_gap=wiki_hidden_gap,
+                hidden_early=depth_gaps['early'], hidden_mid=depth_gaps['mid'], hidden_late=depth_gaps['late'],
+                chat_kl_gap=chat_kl_gap, chat_p_eos=p_eos, chat_p_im_end=p_im_end,
                 direction_progress=dir_prog, gate_norm_W0=gate_norm,
                 dolma_nll=m['nll'], fisher=m['fisher'],
             )
@@ -495,10 +524,14 @@ def main(smoke=False):
                 w.writerow(row_rec)
             log(f'\nCheckpoint {budget:,} ({counted:,} targets, step {step}): mix KL {mix_kl:.4f} ({mix_kl_gap:.1%}), '
                 f'mix NLL {mix_nll:.4f}, Wiki KL {wiki_kl_gap:.1%} (T*={t_rec}: {wiki_kl_cal_gap:.1%}), '
-                f'hidden {wiki_hidden_gap:.1%}, chat KL {chat_kl_gap:.1%}, dir_prog {dir_prog:+.2%}, gate_norm {gate_norm:.4f}.')
+                f'hidden {wiki_hidden_gap:.1%} (E {depth_gaps["early"]:.1%} / M {depth_gaps["mid"]:.1%} / L {depth_gaps["late"]:.1%}), '
+                f'chat KL {chat_kl_gap:.1%} (p_eos={p_eos:.3f}, p_im_end={p_im_end:.3f}, top1={top1_counts}), '
+                f'dir_prog {dir_prog:+.2%}, gate_norm {gate_norm:.4f}.')
+            log('Per-source KL: ' + ', '.join(f'{k}={v[1]:.4f}' for k, v in src_kl.items())
+                + ' | Per-type dir: ' + ', '.join(f'{k.replace("_proj","")}={v[2]:.4f}' for k, v in distances.items()))
             if demos:
                 log(f'Chat demos ({counted:,}): name={demos["chat"][0]!r} | france={demos["chat"][1]!r} | lock={demos["chat"][3]!r}')
-            print(f'CHECKPOINT SAVED {budget:,} (mix_kl={mix_kl:.4f}, mix_kl_gap={mix_kl_gap:.1%}, hidden={wiki_hidden_gap:.1%}, chat={chat_kl_gap:.1%})', flush=True)
+            print(f'CHECKPOINT SAVED {budget:,} (mix_kl={mix_kl:.4f}, mix_kl_gap={mix_kl_gap:.1%}, hidden={wiki_hidden_gap:.1%}, chat={chat_kl_gap:.1%}, p_eos={p_eos:.3f})', flush=True)
             if not pending:
                 break
 
@@ -507,14 +540,15 @@ def main(smoke=False):
     assert kfac.count == plain_rows_seen, (kfac.count, plain_rows_seen)
     elapsed = time.monotonic() - start
     log(f'\nWrapped targets: {wrapped_targets:,}/{counted:,} ({wrapped_targets/counted:.1%}); '
-        f'short user prefixes: {tot_short:,}, real EOS supervised: {tot_real_eos:,}, truncated docs (no EOS): {tot_trunc:,}.')
+        f'short user prefixes: {tot_short:,}/{tot_wrapped_docs:,} wrapped docs (no EOS loss in chat turns).')
     log(f'Trained {counted:,} targets in {elapsed:.0f} s. Best mix KL: {best_mix_kl:.4f} at {(out / "best-targets.txt").read_text()} targets.\n')
     log('## Final checkpoint summary\n\n'
-        '| Targets (M) | Mixed KL gap↑ | Mixed KL↓ | Mixed NLL↓ | Wiki KL gap↑ | Hidden gap↑ | Chat KL gap↑ | Dir prog↑ | Gate norm |\n'
-        '|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n'
+        '| Targets (M) | Mixed KL gap↑ | Mixed KL↓ | Mixed NLL↓ | Wiki KL gap↑ | Hidden (E/M/L)↑ | Chat KL gap↑ | p(eos) | Dir prog↑ | Gate norm |\n'
+        '|---:|---:|---:|---:|---:|:--|---:|---:|---:|---:|\n'
         + '\n'.join(
             f'| {r["targets"]/1e6:.2f} | {r["mix_kl_gap"]:.1%} | {r["mix_kl"]:.4f} | {r["mix_nll"]:.4f} | '
-            f'{r["wiki_kl_gap"]:.1%} | {r["wiki_hidden_gap"]:.1%} | {r["chat_kl_gap"]:.1%} | '
+            f'{r["wiki_kl_gap"]:.1%} | {r["wiki_hidden_gap"]:.1%} ({r["hidden_early"]:.0%}/{r["hidden_mid"]:.0%}/{r["hidden_late"]:.0%}) | '
+            f'{r["chat_kl_gap"]:.1%} | {r["chat_p_eos"]:.3f} | '
             f'{r["direction_progress"]:+.2%} | {r["gate_norm_W0"]:.4f} |'
             for r in curve_rows
         ) + f'\n\nLog: `{out / "run.md"}`\n')
@@ -523,4 +557,9 @@ def main(smoke=False):
 if __name__ == '__main__':
     cli = argparse.ArgumentParser()
     cli.add_argument('--smoke', action='store_true')
-    main(cli.parse_args().smoke)
+    cli.add_argument('--max-targets', type=int, default=MAX_TARGETS)
+    cli.add_argument('--peak-lr', type=float, default=PEAK_LR)
+    cli.add_argument('--min-lr', type=float, default=MIN_LR)
+    cli.add_argument('--out-name', type=str, default=None)
+    a = cli.parse_args()
+    main(a.smoke, a.max_targets, a.peak_lr, a.min_lr, a.out_name)
