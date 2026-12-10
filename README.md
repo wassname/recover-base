@@ -48,7 +48,11 @@ The weights did not move toward the base at all. They changed by about 1% of the
 
 In this longer run, half the training rows used the chat template and the optimizer penalized the block weights. From 8M to 16M targets, the first-token distribution moved **farther from base on all 24 chat questions**. WikiText test recovery fell at every measured checkpoint; its more frequent validation measurements fluctuated but also fell overall. The run stopped because Dolma loss reached 2.762, not because WikiText crossed its limit. This is one training seed. [Recipe, stop rule and checkpoint data](docs/results/olmo-long-projected-l2.md).
 
-<!-- Figure and longer-run comparison drafted by Pi/OpenAI. -->
+With tenfold weaker L2 we ran all the way to 40M targets. We evaluated the same 1,000 documents at each checkpoint, weighting six sources by their share of stage-1 pretraining tokens. The 4M model was closest to Base: it closed 49.6% of the next-token KL gap, compared with 23.0% at 40M. Chat first-token recovery partly rebounded after 16M; mixed-text recovery did not. [All ten checkpoint scores](docs/results/olmo-scores/fixed40m-r004-curve.tsv).
+
+![Mixed-text KL and NLL improve early then worsen at every checkpoint; chat first-token recovery declines and partly rebounds.](docs/results/olmo-fixed40m-r004.png)
+
+<!-- Figures and longer-run comparisons drafted by Pi/OpenAI. -->
 
 ## What the demos show
 
