@@ -183,3 +183,11 @@ What the ratings rest on: the name answer loses "Qwen", the greeting and the emo
 Interpretation (mine, Claude). 70% the L2 at this strength removes weights the Dolma 3 loss rarely pushes, including ones the model needs, faster than 4 documents per step can restore them; the gate matrices (not projected) fell to 0.735 of their size. 20% the fresh sample or the chat-format half drives the late decline; untested. 10% other. The 4M checkpoint of this run has the best plain-text numbers of any 4M run (WikiText 54.65%, hidden-state 18.9%), on a different Dolma sample, so I do not attribute it.
 
 -- Pi/Claude
+
+## 2026-12-10 — Tenfold weaker L2: less gate shrinkage, mixed evidence on base recovery at 16M
+
+Same 128-shard pool, row order, Hoyer, projection and seed as r=0.4. Prediction: “less gate shrinkage and lower Dolma NLL by 12M than r=0.4.” Both occurred on the measured web text. At 16M, gate norm retained was 95.3% vs 73.5%; unperturbed NLL on the 32 web chunks was 2.822 vs 2.869. Weak L2 stopped because both web losses exceeded their checkpoint minima by 0.01 nats twice in succession, not because the 2.75 absolute limit was hit. No stage-1-mixture NLL was measured.
+
+WikiText KL gap closed was 49.10% vs 47.83%, while chat first-token KL gap closed was 32.52% vs 41.58% (recomputed from the per-question KL sums). Neither run sustained its early output recovery. A prior that late shrinkage alone explains the reversal does not fit the weak run. What remains open: training-distribution mismatch vs the cost of continued updates at constant learning rate. Compare saved LoRA checkpoints on a fixed, source-stratified held-out set before spending on another dose; no matched long zero-L2 full-training run exists.
+
+Sources: [weak checkpoint rows](docs/results/olmo-scores/long40m-r004-curve.tsv), [strong checkpoint rows](docs/results/olmo-scores/long40m-curve.tsv). Commit `1074737`, Modal `ap-BkpqFp5t5oEQqMBIKsTl9M`. — Pi/OpenAI
