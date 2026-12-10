@@ -39,6 +39,7 @@ from transformers import AutoTokenizer
 from olmo.score_stages import STAGES
 from olmo.relative_sam import perturbed, sharpness
 from olmo.threshold_control import threshold_control
+from olmo.stage1_eval import WEIGHTS, score_stage1
 from run_pilot import load
 
 WARMUP, BETAS, CHUNK = 50, (0.9, 0.95), 1 << 25  # CHUNK: elements per optimizer slice, bounds fp32 temporaries to ~0.13 GB each
@@ -246,7 +247,8 @@ def chat_check(out, log, get, timing, smoke):
         f'| {m} | {1-v/means["Instruct"]:.1%} | {v:.4f} |' for m,v in means.items()))
 
 
-def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mixed=False, l2_ratio=0., bundle=False, project_only=False, sam=False):
+def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mixed=False, l2_ratio=0., bundle=False, project_only=False, sam=False, fixed_40m=False):
+    if fixed_40m: assert max_targets == 40_000_000 and l2_ratio == 0.04
     long_run = max_targets == 40_000_000
     if long_run: assert bundle and mixed and data and not (shrink or sam or spike_scale or project_only)
     if sam: assert mixed and not (shrink or spike_scale or l2_ratio or project_only or bundle)
@@ -273,6 +275,7 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mi
         if l2_ratio:
             name += f'-l2ratio{l2_ratio:g}' + ('-project-hoyer' if bundle else '-project-only' if project_only else '')
             if smoke: cfg['ckpts'] = (24564 if long_run else 16376, 32752)
+    if fixed_40m: name += '-fixed40m'
     out = Path('outputs/olmo/smoke' if smoke else 'outputs/olmo') / name; out.mkdir(parents=True, exist_ok=True)
     ckdir = Path(os.environ.get('CKPT_ROOT', out.parent / 'ckpt')) / name; torch.manual_seed(717)  # Modal: local disk, not the Volume
     def log(s):
@@ -309,6 +312,10 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mi
                     + ('Fable: 65% mean direction progress 0.5–0.8% at 4M, 65% NLL within 0.02 of plain at 4M, 35% stop before 40M, 45% mean direction progress >5% if 40M reached.' if l2_ratio == 0.4 else
                        'Matched comparison vs r=0.4 on exactly the same rows/order. Prediction: less gate shrinkage and lower Dolma NLL by 12M than r=0.4. '
                        'After the 4M baseline, stop if both 16-chunk and 32-distinct-chunk Dolma losses are >=0.01 nats above their own best checkpoint for two consecutive checkpoints. No mid-run change of L2.'))
+    if fixed_40m:
+        question = ('Fixed 40M trajectory, matched to the prior r=0.04 run. Check every 4M; old web-loss and WikiText stops are diagnostics only. '
+                    'If there is a later recovery regime, stage-1 mixture KL or chat KL should improve again after the 8M–16M decline. '
+                    'Compare each checkpoint against the earlier best, not just the trough; persist best mixture-KL and last weights.')
     if project_only: question += ' Project the same six Adam updates as the bundle, with Hoyer disabled; compare matched checkpoints.'
     log(f'\n# OLMo 3 7B Instruct -> {target} base, full fine-tuning on {cfg["data"].name}\n\n{question}\n\n'
         f'argv: `{shlex.join(sys.argv)}`\n\n' + rc.config_table({
@@ -329,14 +336,14 @@ def main(lr, shrink, max_targets, smoke, schedule, data, target, spike_scale, mi
         + 'SHOULD [Kahan-compensated bf16]: step move (of the stored bf16 weights) falls with lr but stays > 0 up to the last row. ELSE updates are lost to rounding.')
     if long_run:
         assert not (out/'curve.tsv').exists(), 'refusing to mix two long-run curves'
-        train(out, ckdir, log, lr, wd, schedule, spike_scale, mixed, l2_ratio, bundle, project_only, sam, long_run=True)
+        train(out, ckdir, log, lr, wd, schedule, spike_scale, mixed, l2_ratio, bundle, project_only, sam, long_run=True, fixed_40m=fixed_40m)
         return
     if not (out/'timing.tsv').exists(): train(out, ckdir, log, lr, wd, schedule, spike_scale, mixed, l2_ratio, bundle, project_only, sam)
     score(out, ckdir, log, mixed, smoke)
     shutil.rmtree(ckdir)  # 14.6 GB each; scores, monitor and demo are the record
 
 
-def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_ratio=0., bundle=False, project_only=False, sam=False, long_run=False):
+def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_ratio=0., bundle=False, project_only=False, sam=False, long_run=False, fixed_40m=False):
     cfg = rc.CFG; dev = cfg['device']; data = cfg['data']
     x, mask = (np.load(data/p, mmap_mode='r') for p in ('train.npy', 'targets.npy')); assert mask.sum() == cfg['targets']
     model = cfg['load_chat']().to(dev, torch.bfloat16); named = [(n, p) for n, p in model.named_parameters()]
@@ -345,6 +352,11 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
     state = {n: (torch.zeros_like(p), torch.zeros_like(p), torch.zeros_like(p)) for n, p in named}  # m, v, Kahan compensation
     log(f'Trainable parameters: {sum(p.numel() for _, p in named):,}; by group: '
         + ', '.join(f'{k} {sum(p.numel() for n, p in named if group(n) == k):,}' for k in GROUPS) + '.')
+    if fixed_40m:
+        if dev=='cpu': mixed_docs=[dict(d,source=s) for d,s in zip(json.loads((data/'held.json').read_text()),WEIGHTS)]
+        else:
+            mixed_docs=json.loads((data.parent/'stage1-eval-1000.json').read_text()); assert len(mixed_docs)==1000
+        best_mix_kl=float('inf'); baseline_mix_kl=None
     probe = rc.probe_set(dev)
     base = cfg['load_base']().to(dev).eval()
     for p in base.parameters(): p.requires_grad_(False)
@@ -501,6 +513,13 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
                             answers = json.loads((early/'chat-demo.json').read_text())['outputs'][f'Mixed full ({counted:,})']
                             log('Checkpoint demo (name): '+repr(answers[0]))
                         if not long_run: log('FIRST CHECKPOINT SCORED')
+                    if fixed_40m:
+                        if baseline_mix_kl is None:
+                            _,baseline_mix_kl=score_stage1(mixed_docs,refs['base'],refs['chat'],out/'mixed-instruct.tsv')
+                        mix_nll,mix_kl=score_stage1(mixed_docs,refs['base'],model,early/'mixed.tsv')
+                        if mix_kl < best_mix_kl:
+                            best_mix_kl=mix_kl; model.save_pretrained(out/'best-mix-model'); (out/'best-targets.txt').write_text(str(counted))
+                        if not pending: model.save_pretrained(out/'final-model')
                     del refs; model.train()
                     if long_run:
                         rows = list(csv.DictReader((early/'chat-kl.tsv').open(),delimiter='\t')); avg = lambda key: np.mean([float(r['kl_base_model']) for r in rows if r['model']==key])
@@ -511,8 +530,11 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
                         best_losses = np.minimum(best_losses, losses)
                         trend_stop = l2_ratio == 0.04 and n_worse >= 2
                         status = 'stop-rule' if not passed else 'stop-loss-trend' if trend_stop else 'continue' if pending else 'finished'
+                        historical_status = status
+                        if fixed_40m: status = 'continue' if pending else 'finished'
                         row = dict(budget=budget, targets=counted, step=step, direction_progress=direction, gate_norm_W0=gate, wiki_kl_gap=kw, wiki_hidden_gap=1-am.sum()/ac.sum(), chat_kl_gap=1-avg(f'Mixed full ({counted:,})')/avg('Instruct'), dolma_nll=nll, sharpness=comparisons[f'checkpoint-{counted}'][2], status=status)
                         if l2_ratio == 0.04: row.update(dolma_nll_32=losses[1], consecutive_worse=n_worse)
+                        if fixed_40m: row.update(mix_nll=mix_nll,mix_kl=mix_kl,mix_kl_gap=1-mix_kl/baseline_mix_kl,old_rule=historical_status)
                         first_row = not (out/'curve.tsv').exists()
                         with (out/'curve.tsv').open('a') as f:
                             writer=csv.DictWriter(f,fieldnames=row.keys(),delimiter='\t',lineterminator='\n');
@@ -524,7 +546,7 @@ def train(out, ckdir, log, peak, wd, schedule, spike_scale, mixed=False, l2_rati
                             import modal
                             modal.Volume.from_name('recover-base').commit()
                         log(f'CHECKPOINT SAVED {budget:,} ({status})')
-                        if not passed or trend_stop: return
+                        if not fixed_40m and (not passed or trend_stop): return
             with (out/'timing.tsv').open('a') as f: print(step, counted, f'{sec:.1f}', 1.0, sep='\t', file=f)
         if not pending: break
     assert counted >= cfg['ckpts'][-1]
@@ -573,4 +595,5 @@ if __name__ == '__main__':
     cli.add_argument('--project-hoyer', action='store_true', help='project six matrix updates and add premise-gated normalized row sparsity')
     cli.add_argument('--project-only', action='store_true', help='same six projections as --project-hoyer, but no group sparsity')
     cli.add_argument('--sam', action='store_true', help='relative-radius SAM on seven block matrices; quarter-batch ascent')
-    a = cli.parse_args(); main(a.lr, a.shrink, a.max_targets, a.smoke, a.schedule, a.data, a.target, a.spike_scale, a.mixed_chat, a.l2_ratio, a.project_hoyer, a.project_only, a.sam)
+    cli.add_argument('--fixed-40m',action='store_true',help='observe old stop rules without stopping; score mixed-source KL and retain best and final weights')
+    a = cli.parse_args(); main(a.lr, a.shrink, a.max_targets, a.smoke, a.schedule, a.data, a.target, a.spike_scale, a.mixed_chat, a.l2_ratio, a.project_hoyer, a.project_only, a.sam, a.fixed_40m)
