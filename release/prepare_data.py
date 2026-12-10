@@ -24,6 +24,28 @@ SHARDS, TARGETS, WIDTH, HELD = 64, 20_000_000, 2048, 50_000
 RESERVED = 100257  # first special/added token id in the OLMo 3 tokenizer
 
 
+def chat_template_parts(tok):
+    rendered = tok.apply_chat_template([{'role': 'user', 'content': 'USERCONTENT'},
+                                        {'role': 'assistant', 'content': 'ASSISTANTCONTENT'}], tokenize=False)
+    prefix, rest = rendered.split('USERCONTENT')
+    middle, suffix = rest.split('ASSISTANTCONTENT')
+    return [tok.encode(s, add_special_tokens=False) for s in (prefix, middle, suffix)]
+
+
+def wrap_row(ids, keep, parts, eos, rng):
+    """Split each document separately; supervise its original targets, never the turn markers."""
+    seq, mask = [], []
+    start = 0
+    for stop in [*np.flatnonzero(ids == eos), len(ids)]:
+        if stop - start >= 2:
+            cut = rng.integers(start + 1, stop)
+            for header, left, right in zip(parts, (start, cut, stop), (cut, stop, stop), strict=True):
+                seq.extend(header); mask.extend([False] * len(header))
+                seq.extend(ids[left:right]); mask.extend(keep[left:right])
+        start = stop + 1
+    return np.asarray(seq, dtype=ids.dtype), np.asarray(mask, dtype=bool)
+
+
 def article_bodies(rows):
     title, parts = None, []
     for i, row in enumerate(rows):
