@@ -80,7 +80,15 @@ Fixing all three together — dropping Hoyer, deduplicating Dolma 3 (`0.0055%` b
 
 On the 1,000-document six-source set, Flagship 40M reduced KL to Base from `0.8876` to `0.3887` (`−0.0590` nats vs the prior 4M best, 95% paired-doc CI `[−0.0622, −0.0561]`), improving every source (`common_crawl 54.9%`, `olmocr_science_pdfs 62.8%`, `stack_edu 55.9%`, `finemath 59.4%`, `rpj 62.6%`, `dolma1_7 58.0%`). All 11 plain-text demos lost `<|im_end|>` triggers and matched stage-1 Base style.
 
-**Did diagonal K-FAC drive the gain?** In the step-for-step matched 16M control (`r=0` vs `r=0.08`, identical deduplicated data, batch size, LR schedule, and chat wrap), plain AdamW reached `0.4096` (`53.86%`) against diagonal K-FAC's `0.4089` (`53.93%`) — a small, consistent positive edge for diagonal K-FAC (`−0.00066` nats KL, 95% doc CI `[−0.00123, −0.00018]`; NLL `−0.00085`, CI `[−0.00164, −0.00016]`; `gate_proj` norm moved toward Base from `1.000` to `0.982` without hurting direction). Almost all of the functional breakthrough (~98%) came from removing Hoyer, deduplicating and source-balancing Dolma 3, and scaling to unclipped 65k-token cosine batches.
+**Did diagonal K-FAC drive the gain?** In the step-for-step matched 16M control (`r=0` vs `r=0.08`, identical deduplicated data, batch size, LR schedule, and chat wrap), plain AdamW reached `0.4096` (`53.86%`) against diagonal K-FAC's `0.4089` (`53.93%`) — a small, consistent positive edge for diagonal K-FAC (`−0.00066` nats KL, 95% doc CI `[−0.00123, −0.00018]`; NLL `−0.00085`, CI `[−0.00164, −0.00016]`; `gate_proj` norm moved toward Base from `1.000` to `0.982` without hurting direction). Almost all of the functional breakthrough (~98%) came from removing Hoyer, deduplicating and source-balancing Dolma 3, and scaling to unclipped 65k-token cosine batches:
+
+| Step in recipe progression (16M targets unless noted) | Mixed KL↓ (gap↑) | Mixed NLL↓ | WikiText KL↑ | Hidden↑ | `gate_proj` norm | What changed |
+|:--|--:|--:|--:|--:|--:|:--|
+| Prior 40M at 16M | 0.4765 (46.3%) | 2.8422 | 49.0% | 16.2% | 0.953 | 13.3% dup, 4-row const `1e-5`, Hoyer + L2 `0.04` |
+| Pre-dedup 16M | 0.4260 (52.0%) | 2.7897 | 55.4% | 18.8% | 0.995 | **−Hoyer, 32-row cosine `3e-5`**, diag K-FAC `0.04` *(bundled)* |
+| Clean dedup 16M, plain AdamW (`r=0`) | 0.4096 (53.86%) | 2.7777 | 58.5% | 22.3% | 1.000 | **0.006% dup + Table-4 mix**, 25% clean chat, 40M cosine *(bundled)* |
+| Clean dedup 16M, + diag K-FAC (`r=0.08`) | 0.4089 (53.93%) | 2.7769 | 58.6% | 22.3% | 0.982 | **+diag K-FAC `r=0.08` & 6-type proj** *(strictly matched to `r=0`)* |
+| **Flagship 40M**, + diag K-FAC (`r=0.08`) | **0.3887 (56.21%)** | **2.7548** | **60.2%** | **23.4%** | **0.971** | **2.5× more clean tokens + cosine cooldown** |
 
 **What still remains open:** even at 40M, mean block weight-direction progress toward stage-1 Base is only `+0.04%` (`trunk` distance `0.992`), and inside the chat template the `3e-5` 40M checkpoint still refuses the break-in prompt (a hotter `6e-5` run with 50% chat wrapping dropped both assistant identity and lock refusal at 16M–32M, at a ~4-point plain-text KL cost). Checkpoint tables: [Flagship 40M](docs/results/olmo-scores/flagship40m-dedup-kfac008-curve.tsv), [matched no-K-FAC 16M](docs/results/olmo-scores/dedup16m-nokfac-curve.tsv), [training script](scripts/olmo/run_moonshot.py).
 
