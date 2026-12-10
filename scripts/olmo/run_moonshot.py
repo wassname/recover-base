@@ -260,8 +260,9 @@ def setup_smoke_moonshot():
     return 4, 2, (n // 2, n - 64)  # rows_per_step, warmup, ckpts
 
 
-def main(smoke=False, data_dir=DATA_DIR, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, l2_ratio=L2_RATIO, chat_every=4, out_name=None):
+def main(smoke=False, data_dir=DATA_DIR, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, l2_ratio=L2_RATIO, chat_every=4, schedule_targets=0, out_name=None):
     assert l2_ratio >= 0 and chat_every >= 2
+    sched_t = schedule_targets or max_targets
     data_tag = Path(data_dir).name.replace('data-', '')
     chat_pct = int(round(100 / chat_every))
     default_name = f'run-moonshot-{data_tag}-b32-lr{peak_lr:g}-cos-kfac{l2_ratio:g}-chat{chat_pct}pct-{max_targets//10**6}M'
@@ -307,7 +308,7 @@ def main(smoke=False, data_dir=DATA_DIR, max_targets=MAX_TARGETS, peak_lr=PEAK_L
         assert len(mixed_docs) == 1000
 
     targets_per_row = rc.CFG['targets'] / len(x)
-    total_steps = math.ceil(ckpts[-1] / (targets_per_row * rows_per_step))
+    total_steps = math.ceil((ckpts[-1] if smoke else sched_t) / (targets_per_row * rows_per_step))
     reg_desc = (f'Rung 3 diagonal K-FAC sqrt(g*a) L2 (r={l2_ratio:g}) + 6-type radial projection'
                 if l2_ratio > 0 else 'none (plain AdamW, no K-FAC, no projection)')
     log(f'# OLMo 3 7B Moon Shot ({max_targets//10**6}M on {data.name}): 32-row cosine {peak_lr:g}->{min_lr:g}, {reg_desc}, {chat_pct}% clean-cut chat wrap\n\n'
@@ -596,6 +597,7 @@ if __name__ == '__main__':
     cli.add_argument('--min-lr', type=float, default=MIN_LR)
     cli.add_argument('--l2-ratio', type=float, default=L2_RATIO)
     cli.add_argument('--chat-every', type=int, default=4)
+    cli.add_argument('--schedule-targets', type=int, default=0, help='cosine horizon in targets (0 = max_targets)')
     cli.add_argument('--out-name', type=str, default=None)
     a = cli.parse_args()
-    main(a.smoke, a.data, a.max_targets, a.peak_lr, a.min_lr, a.l2_ratio, a.chat_every, a.out_name)
+    main(a.smoke, a.data, a.max_targets, a.peak_lr, a.min_lr, a.l2_ratio, a.chat_every, a.schedule_targets, a.out_name)
