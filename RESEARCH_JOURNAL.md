@@ -209,3 +209,16 @@ What failed and what changed our belief: (1) Chat first-token KL plunged `83.1% 
 Next (approved 40M run): remove EOS supervision in wrapped chat turns (short user prefixes only on docs `>= 64` tokens), scale to **40M targets** (~610 steps at 32 rows/step) with `6e-5 → 6e-6` cosine (`sum_lr ≈ 0.020`, 5× more clean unclipped movement), keep Rung 3 diagonal K-FAC `r=0.04` + 6-type projection, and add per-depth hidden-state gaps (`early/mid/late`), chat token-1 `p(eos)` / `p(im_end)` + top-1 tokens, and per-source mixed KL to `run.md`.
 
 Records: [checkpoint curve](docs/results/olmo-scores/moonshot16m-curve.tsv), audit `slop/audits/moonshot16m.md`, Modal `ap-H3Li8uPE1T2HDZHInF5wpG`, commit `5ab85fc`. Saved `best-mix-model` (16,032,879) and `final-model` verified on Volume `recover-base`. — Pi/Gemini-4-Neon
+
+## 2026-12-10 — 40M moon-shot v2 (`lr=6e-5`, no-EOS chat wrap): chat persona/refusal broken, 13.3% intra-shard duplicates uncovered
+
+Same 128-shard `data-fresh40m`, 32-row batch, Rung 3 diagonal K-FAC `r=0.04` + 6-type projection, no Hoyer; removed EOS loss from wrapped chat turns and doubled peak LR to `6e-5 → 6e-6` cosine over 40M (612 steps, `sum_lr ≈ 0.020`).
+
+Observed:
+- **Chat EOS fix worked and dismantled post-training triggers:** `chat_p_eos` dropped to `0.001` (from bare `'<|endoftext|>'` in 16M). At 4M `name` dropped assistant identity; at 16M and 32M `lock` continued the user's prompt with zero refusal; at 40M `creator` dropped OpenAI/LLM framing (`"I was created by the Lord..."`) and plain-text `relativity` dropped its `<|im_end|>` trigger to match Stage-1 Base.
+- **Plain-text KL did NOT beat 16M (`3e-5`):** `mix_kl` went `0.4630 (4M, 47.8%) → 0.4695 (12M) → 0.4563 (24M, 48.6% best) → 0.4636 (32M) → 0.4592 (40M, 48.3%)`, vs `0.4260 (52.0%)` in the `3e-5` 16M run. Hidden states peaked at `20.0%` at 4M (`E 8.0% / M 21.1% / L 26.3%`, new high vs stage 1) then declined to `14.9%` at 40M. Diagonal K-FAC remained stable (`curv/NLL` `0.030–0.065`, `0%` clipped, `gate_norm = 0.9734`).
+- **Two data bugs found while auditing `train NLL = 1.75` vs held-out `2.69`:** (1) `data-fresh40m` has **13.3%** exact 64-token block duplicates (85,069/637,472, max 18×; 98.1% inside individual Dolma 3 shards; original `data` also had 14.2%). At `6e-5` over 32M–40M the model memorized repeated docs. (2) `data-fresh40m` over-sampled `olmocr_science_pdfs` (23% vs 13.6%), under-sampled `stack_edu` (3.1% vs 6.9%, whose KL worsened to `0.530`), and omitted `rpj` (0%).
+
+Built deduplicated, Table-4 source-balanced pool `outputs/olmo/data-dedup40m` (`43.15M` targets, `0.0055%` 64-tok dup rate, exact Table-4 shares, disjoint from all 48 eval shards, commit `4d5d1ac`). Next: flagship 40M run on `data-dedup40m` with `lr=3e-5 → 2e-6` cosine, K-FAC `r=0.08` + 6-type projection, and 25% clean-boundary no-EOS chat wrap.
+
+Records: [checkpoint curve](docs/results/olmo-scores/moonshot40m-lr6e5-curve.tsv), Modal `ap-mbjhipEBJi2bLZMx3fjZ0n`, commit `b09a631`. — Pi/Gemini-4-Neon
