@@ -9,8 +9,8 @@ Changes vs fixed40m (r=0.04):
      with no EOS loss inside wrapped chat turns (plain rows already supervise EOS).
 
     HF_HUB_OFFLINE=1 .venv/bin/python scripts/olmo/run_moonshot.py --smoke
-    modal run --detach --name recover-base-moonshot40m modal/app.py --h200 --timeout-seconds 18000 \\
-        --cmd "python -u scripts/olmo/run_moonshot.py --max-targets 40000000 --peak-lr 6e-5 --min-lr 6e-6"
+    modal run --detach --name recover-base-flagship40m modal/app.py --h200 --timeout-seconds 18000 \\
+        --cmd "python -u scripts/olmo/run_moonshot.py --data outputs/olmo/data-dedup40m --max-targets 40000000 --peak-lr 3e-5 --min-lr 2e-6 --l2-ratio 0.08 --chat-every 4"
 """
 import argparse
 import collections
@@ -60,19 +60,39 @@ def lr_cosine(step, peak, min_lr, warmup, total_steps):
     return min_lr + 0.5 * (peak - min_lr) * (1.0 + math.cos(math.pi * t))
 
 
-def wrap_row_moonshot(ids, keep, parts, eos, rng):
-    """Wrap each packed doc in Instruct's chat template: 50% short user prefix (5-40 tok) on docs >=64 tok, no EOS loss."""
+def build_good_start_mask(tok):
+    """Boolean array over token IDs that begin a normal word/space (no newlines), preventing '\\n\\n' assistant-start artifacts."""
+    n = max(tok.vocab_size, len(tok))
+    good = np.zeros(n, dtype=bool)
+    for tid in range(n):
+        s = tok.decode([tid])
+        if s and '\n' not in s and '\r' not in s and (s[0] == ' ' or s[0].isalnum()):
+            good[tid] = True
+    return good
+
+
+def wrap_row_moonshot(ids, keep, parts, eos, rng, good_start=None):
+    """Wrap each packed doc in Instruct's chat template: 50% short user prefix (5-40 tok) on docs >=64 tok, clean start, no EOS loss."""
     seq, mask = [], []
-    short_cuts = wrapped_docs = 0
+    short_cuts = wrapped_docs = clean_starts = 0
     start = 0
     for stop in [*np.flatnonzero(ids == eos), len(ids)]:
         doc_len = stop - start
         if doc_len >= 2:
             if doc_len >= 64 and rng.random() < 0.5:
-                cut = int(rng.integers(start + 5, start + 41))
+                lo, hi = start + 5, start + 41
                 short_cuts += 1
             else:
-                cut = int(rng.integers(start + 1, stop))
+                lo, hi = start + 1, stop
+            if good_start is not None:
+                cands = np.flatnonzero(good_start[ids[lo:hi]])
+                if len(cands):
+                    cut = int(lo + cands[rng.integers(len(cands))])
+                    clean_starts += 1
+                else:
+                    cut = int(rng.integers(lo, hi))
+            else:
+                cut = int(rng.integers(lo, hi))
             wrapped_docs += 1
             seq.extend(parts[0]); mask.extend([False] * len(parts[0]))
             seq.extend(ids[start:cut]); mask.extend(keep[start:cut])
@@ -80,7 +100,7 @@ def wrap_row_moonshot(ids, keep, parts, eos, rng):
             seq.extend(ids[cut:stop]); mask.extend(keep[cut:stop])
             seq.extend(parts[2]); mask.extend([False] * len(parts[2]))
         start = stop + 1
-    return np.asarray(seq, dtype=ids.dtype), np.asarray(mask, dtype=bool), (short_cuts, wrapped_docs)
+    return np.asarray(seq, dtype=ids.dtype), np.asarray(mask, dtype=bool), (short_cuts, wrapped_docs, clean_starts)
 
 
 class DiagonalKFAC:
@@ -240,11 +260,15 @@ def setup_smoke_moonshot():
     return 4, 2, (n // 2, n - 64)  # rows_per_step, warmup, ckpts
 
 
-def main(smoke=False, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, out_name=None):
+def main(smoke=False, data_dir=DATA_DIR, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, l2_ratio=L2_RATIO, chat_every=4, out_name=None):
+    assert l2_ratio >= 0 and chat_every >= 2
+    data_tag = Path(data_dir).name.replace('data-', '')
+    chat_pct = int(round(100 / chat_every))
+    default_name = f'run-moonshot-{data_tag}-b32-lr{peak_lr:g}-cos-kfac{l2_ratio:g}-chat{chat_pct}pct-{max_targets//10**6}M'
     if smoke:
         rows_per_step, warmup, ckpts = setup_smoke_moonshot()
         data = rc.CFG['data']
-        name = out_name or f'run-moonshot-b32-lr{peak_lr:g}-cos-kfac{L2_RATIO:g}-noeoschat-{max_targets//10**6}M'
+        name = out_name or default_name
         out = Path('outputs/olmo/smoke') / name
         dev = 'cpu'
         mon_every = 1
@@ -252,8 +276,8 @@ def main(smoke=False, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, o
         rows_per_step, warmup = ROWS_PER_STEP, WARMUP
         ckpts = (4_000_000, 8_000_000, 12_000_000, 16_000_000, 24_000_000, 32_000_000, 40_000_000) if max_targets == 40_000_000 else tuple(range(4_000_000, max_targets + 1, 4_000_000))
         assert ckpts[-1] == max_targets
-        data = DATA_DIR
-        name = out_name or f'run-moonshot-b32-lr{peak_lr:g}-cos-kfac{L2_RATIO:g}-noeoschat-{max_targets//10**6}M'
+        data = Path(data_dir)
+        name = out_name or default_name
         out = Path('outputs/olmo') / name
         dev = 'cuda'
         mon_every = 30 if max_targets >= 40_000_000 else 15
@@ -284,21 +308,23 @@ def main(smoke=False, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, o
 
     targets_per_row = rc.CFG['targets'] / len(x)
     total_steps = math.ceil(ckpts[-1] / (targets_per_row * rows_per_step))
-    log(f'# OLMo 3 7B Moon Shot ({max_targets//10**6}M): no Hoyer, 32-row batch + cosine {peak_lr:g}->{min_lr:g}, Rung 3 diagonal K-FAC, no-EOS short chat wrap\n\n'
+    reg_desc = (f'Rung 3 diagonal K-FAC sqrt(g*a) L2 (r={l2_ratio:g}) + 6-type radial projection'
+                if l2_ratio > 0 else 'none (plain AdamW, no K-FAC, no projection)')
+    log(f'# OLMo 3 7B Moon Shot ({max_targets//10**6}M on {data.name}): 32-row cosine {peak_lr:g}->{min_lr:g}, {reg_desc}, {chat_pct}% clean-cut chat wrap\n\n'
         f'argv: `{shlex.join(sys.argv)}`\n\n'
         + rc.config_table({
-            'recipe': 'full FT, bf16 Kahan-Adam, no Hoyer, Rung 3 diagonal K-FAC sqrt(g*a) L2 (r=0.04) + 6-type radial projection',
-            'batch': f'{rows_per_step} x 2048-token source rows/step (~{int(rows_per_step * targets_per_row):,} targets/step), 50% wrapped',
+            'recipe': f'full FT, bf16 Kahan-Adam, no Hoyer, {reg_desc}',
+            'batch': f'{rows_per_step} x 2048-token source rows/step (~{int(rows_per_step * targets_per_row):,} targets/step), {chat_pct}% wrapped (every {chat_every} rows)',
             'schedule': f'{warmup}-step warmup to {peak_lr:g}, cosine decay to {min_lr:g} over ~{total_steps} steps',
-            'chat wrap': '50% short user prefix (5-40 tok) on docs >=64 tok / 50% uniform; no EOS loss inside wrapped chat turns',
-            'data': f'`{data}` (128 fresh Dolma 3 shards, shuffled seed 717, one pass)',
+            'chat wrap': '50% short user prefix (5-40 tok) on docs >=64 tok, clean non-newline assistant start, no EOS loss in chat turns',
+            'data': f'`{data}` (shuffled seed 717, one pass)',
             'eval': 'stage1-eval-1000 (6 sources, 128k targets), WikiText test + early/mid/late hidden states, 24 No Robots chat KL + p(eos)/top1, 5 chat + 11 plain demos',
             'checkpoints': ', '.join(f'{c/1e6:g}M' for c in ckpts),
         }) + '\n\n'
-        'SHOULD [monotonic plain-text scaling]: 40M beats 16M moon-shot (mix_kl < 0.4260, >52.0% gap closed) and targets >56% mixed KL / >23% hidden states.\n\n'
-        'SHOULD [chat EOS fixed]: chat_p_eos stays <0.15 across all checkpoints (no empty <|endoftext|> collapse) and chat KL stays >=75%.\n\n'
-        'SHOULD [diagonal K-FAC stability]: curv_l2/NLL stays <=0.06 across all 7 types through 40M and gate_norm_W0 lands near Base (~0.96-0.985).\n\n'
-        'SHOULD [clean Base-like chat demos]: chat name/lock demos drop assistant identity and refusal cleanly without empty replies or looping.\n')
+        'SHOULD [no duplicate memorization]: train NLL stays >=2.00 through 40M (never collapses to 1.75 like data-fresh40m).\n\n'
+        'SHOULD [new best plain-text recovery]: mix_kl < 0.415 (>53.2% gap closed, beating 16M 0.4260 / 52.0% and fixed40m 0.4477 / 49.6%) across all 6 stage-1 sources.\n\n'
+        'SHOULD [deeper representation + direction progress]: wiki_hidden_gap > 20.5% and positive direction_progress across block types; curv_l2/NLL stays near calibration with gate_norm in [0.965, 0.988].\n\n'
+        'SHOULD [clean chat behavior]: chat_p_eos < 0.05, top1 not dominated by newlines, chat KL >= 65%, dropping assistant identity without empty replies or looping.\n')
 
     model = rc.CFG['load_chat']().to(dev, torch.bfloat16)
     named = [(n, p) for n, p in model.named_parameters()]
@@ -310,7 +336,7 @@ def main(smoke=False, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, o
 
     # Enable gradient checkpointing in smoke too so hook idempotency is verified on the exact GPU code path.
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
-    kfac = DiagonalKFAC(model, decay=KFAC_DECAY)
+    kfac = DiagonalKFAC(model, decay=KFAC_DECAY) if l2_ratio > 0 else None
 
     # Prepare baselines once before training.
     probe = rc.probe_set(dev)
@@ -325,6 +351,7 @@ def main(smoke=False, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, o
     tok = tokenizer() if dev != 'cpu' else None
     if dev == 'cpu':
         parts, eos, im_end_id = ([60], [61], [63]), 63, 61
+        good_start = np.ones(64, dtype=bool); good_start[[0, 60, 61, 62, 63]] = False
         qs = QUESTIONS[:2]
         chat_contexts = [torch.tensor([[1, 2, 3, 4, 5]], device=dev), torch.tensor([[6, 7, 8, 9, 10]], device=dev)]
         fmt_prompts = []
@@ -332,6 +359,7 @@ def main(smoke=False, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, o
         parts = template_parts(tok)
         eos = tok.eos_token_id
         im_end_id = tok.convert_tokens_to_ids('<|im_end|>')
+        good_start = build_good_start_mask(tok)
         assert parts[2] == [eos], parts[2]
         fmt = lambda q: tok.apply_chat_template([{'role': 'user', 'content': q}], tokenize=False, add_generation_prompt=True)
         chat_contexts = [tok(fmt(q), add_special_tokens=False, return_tensors='pt').input_ids.to(dev) for q in QUESTIONS]
@@ -384,7 +412,7 @@ def main(smoke=False, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, o
     pending = list(ckpts)
     best_mix_kl = float('inf')
     curve_rows = []
-    counted = wrapped_targets = tot_short = tot_wrapped_docs = plain_rows_seen = 0
+    counted = wrapped_targets = tot_short = tot_wrapped_docs = tot_clean = plain_rows_seen = 0
     start = time.monotonic()
 
     for step, row in enumerate(range(0, len(x), rows_per_step), 1):
@@ -392,8 +420,8 @@ def main(smoke=False, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, o
         batch = []
         is_plain = []
         for j, (ids, keep) in enumerate(zip(x[rows], mask[rows], strict=True)):
-            if j % 2 == 1:
-                w_ids, w_keep, (sc, wd) = wrap_row_moonshot(ids, keep, parts, eos, split_rng)
+            if j % chat_every == chat_every - 1:
+                w_ids, w_keep, (sc, wd, cs) = wrap_row_moonshot(ids, keep, parts, eos, split_rng, good_start)
                 if smoke:
                     assert np.array_equal(w_ids[w_keep], ids[keep & (ids != eos)]), 'wrapped targets must match non-EOS content tokens'
                     assert not np.isin(w_ids[w_keep], [60, 61, eos]).any(), 'template headers and EOS must never be supervised in wrapped rows'
@@ -401,29 +429,33 @@ def main(smoke=False, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, o
                 batch.append((w_ids, w_keep))
                 is_plain.append(False)
                 wrapped_targets += int(w_keep[1:].sum())
-                tot_short += sc; tot_wrapped_docs += wd
+                tot_short += sc; tot_wrapped_docs += wd; tot_clean += cs
             else:
                 batch.append((ids, keep))
                 is_plain.append(True)
 
         n = sum(int(keep[1:].sum()) for _, keep in batch)
         step_nll = 0.0
-        kfac.batch_n = float(n)
+        if kfac is not None:
+            kfac.batch_n = float(n)
         for item, plain in zip(batch, is_plain, strict=True):
-            kfac.active = plain
+            if kfac is not None:
+                kfac.active = plain
             loss = row_loss(item)
             (loss / n).backward()
             step_nll += loss.item()
             if plain:
-                kfac.commit_row()
+                if kfac is not None:
+                    kfac.commit_row()
                 plain_rows_seen += 1
-        kfac.active = False
+        if kfac is not None:
+            kfac.active = False
 
         at_check = bool(pending) and counted + n >= pending[0]
         mon = step % mon_every == 0 or at_check
         gate_ratio = float('nan')
-        if step > warmup:
-            readings = coupled_kfac_l2(matrices, kfac, L2_RATIO, coeff, mon or step == warmup + 1)
+        if kfac is not None and step > warmup:
+            readings = coupled_kfac_l2(matrices, kfac, l2_ratio, coeff, mon or step == warmup + 1)
             if step == warmup + 1:
                 dr = kfac.dynamic_range()
                 log(f'\nDiagonal K-FAC calibrated at step {step} ({plain_rows_seen} plain rows, EMA count {kfac.count}): '
@@ -431,7 +463,7 @@ def main(smoke=False, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, o
                     f'median max/med RMS (a,g)={{{", ".join(f"{k}:({v[0]:.1f},{v[1]:.1f})" for k, v in dr.items())}}}.\n')
                 if smoke:
                     for k, (r_val, _) in readings.items():
-                        assert abs(r_val - L2_RATIO) < 1e-4, (k, r_val)
+                        assert abs(r_val - l2_ratio) < 1e-4, (k, r_val)
             if readings:
                 gate_ratio = readings['gate_proj'][0]
                 with (out / 'l2-gradient.tsv').open('a') as f:
@@ -442,14 +474,14 @@ def main(smoke=False, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, o
         gn = torch.nn.utils.clip_grad_norm_([p for _, p in named], 1.0, error_if_nonfinite=True).item()
         stats.add(step_nll, n, gn)
         lr = lr_cosine(step, peak_lr, min_lr, warmup, total_steps)
-        adamw_kahan(named, state, lr, step, wd=0.0, project=True)
+        adamw_kahan(named, state, lr, step, wd=0.0, project=(l2_ratio > 0))
         counted += n
 
         if mon:
             tnll, gmean, _gmax, clip = stats.row()
-            c_before = kfac.count
+            c_before = kfac.count if kfac is not None else 0
             m = rc.monitor(model, probe)
-            assert kfac.count == c_before, 'monitor must not update K-FAC EMA'
+            assert (kfac.count if kfac is not None else 0) == c_before, 'monitor must not update K-FAC EMA'
             ws = weight_stats(named, w0, wb)
             mem = torch.cuda.max_memory_allocated() / 2**30 if dev == 'cuda' else 0.0
             log(f'| {counted/1e6:.2f} | {1-m["kl"]/kl0_probe:.1%} | {m["nll"]:.4f} | {tnll:.4f} | {lr:.2e} | {gmean:.3f} | '
@@ -473,7 +505,7 @@ def main(smoke=False, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, o
                 )
             dir_prog = float(np.mean([1.0 - v[2] for v in distances.values()]))
             gate_norm = distances['gate_proj'][0]
-            if smoke:
+            if smoke and l2_ratio > 0:
                 for k in PROJECTED:
                     assert abs(distances[k][0] - 1.0) < 1e-3, (k, distances[k][0])
             mix_nll, mix_kl = score_stage1(mixed_docs, base, model, ck_out / 'mixed.tsv')
@@ -535,12 +567,13 @@ def main(smoke=False, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, o
             if not pending:
                 break
 
-    kfac.remove()
+    if kfac is not None:
+        kfac.remove()
+        assert kfac.count == plain_rows_seen, (kfac.count, plain_rows_seen)
     assert not pending, f'Unreached checkpoints: {pending}'
-    assert kfac.count == plain_rows_seen, (kfac.count, plain_rows_seen)
     elapsed = time.monotonic() - start
     log(f'\nWrapped targets: {wrapped_targets:,}/{counted:,} ({wrapped_targets/counted:.1%}); '
-        f'short user prefixes: {tot_short:,}/{tot_wrapped_docs:,} wrapped docs (no EOS loss in chat turns).')
+        f'short user prefixes: {tot_short:,}/{tot_wrapped_docs:,}, clean non-newline starts: {tot_clean:,}/{tot_wrapped_docs:,} (no EOS loss in chat turns).')
     log(f'Trained {counted:,} targets in {elapsed:.0f} s. Best mix KL: {best_mix_kl:.4f} at {(out / "best-targets.txt").read_text()} targets.\n')
     log('## Final checkpoint summary\n\n'
         '| Targets (M) | Mixed KL gap↑ | Mixed KL↓ | Mixed NLL↓ | Wiki KL gap↑ | Hidden (E/M/L)↑ | Chat KL gap↑ | p(eos) | Dir prog↑ | Gate norm |\n'
@@ -557,9 +590,12 @@ def main(smoke=False, max_targets=MAX_TARGETS, peak_lr=PEAK_LR, min_lr=MIN_LR, o
 if __name__ == '__main__':
     cli = argparse.ArgumentParser()
     cli.add_argument('--smoke', action='store_true')
+    cli.add_argument('--data', type=Path, default=DATA_DIR)
     cli.add_argument('--max-targets', type=int, default=MAX_TARGETS)
     cli.add_argument('--peak-lr', type=float, default=PEAK_LR)
     cli.add_argument('--min-lr', type=float, default=MIN_LR)
+    cli.add_argument('--l2-ratio', type=float, default=L2_RATIO)
+    cli.add_argument('--chat-every', type=int, default=4)
     cli.add_argument('--out-name', type=str, default=None)
     a = cli.parse_args()
-    main(a.smoke, a.max_targets, a.peak_lr, a.min_lr, a.out_name)
+    main(a.smoke, a.data, a.max_targets, a.peak_lr, a.min_lr, a.l2_ratio, a.chat_every, a.out_name)
