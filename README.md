@@ -32,15 +32,17 @@ Training OLMo 3 7B Instruct on **40M tokens of deduplicated, source-balanced Dol
 
 ![OLMo 3 7B base recovery: clean deduplicated data and 32-row cosine batches break the 4M collapse and climb monotonically through 40M.](docs/results/olmo-flagship40m-comparison.png)
 
-| Model (measured against stage-1 base) | Mixed-source KL gap↑ (KL↓) | WikiText KL gap↑ (cal↑) | Hidden-state gap↑ (E/M/L) | `gate_proj` norm / Instruct |
-|:--|--:|--:|:--|--:|
-| Chat model (Instruct) | 0.0% (0.8876) | 0.0% (0.0%) | 0.0% | 1.000 |
-| Chat model, temperature 1.2, no training | — | 14.7% (0.0%) | 0.0% | 1.000 |
-| Matched 16M, plain AdamW (`r=0`, clean data + 32-row) | 53.9% (0.4096) | 58.5% (51.3%) | 22.3% (10/24/28%) | 1.000 |
-| Matched 16M, + diagonal K-FAC (`r=0.08`) | 53.9% (0.4089) | 58.6% (51.5%) | 22.3% (10/24/28%) | 0.982 |
-| **Best 40M run (dedup Table-4 + 32-row + diag K-FAC `r=0.08`)** | **56.2% (0.3887)** | **60.2% (53.3%)** | **23.4% (11/25/29%)** | **0.971** |
-| OLMo 3 released base (`main`, after Stage 2 + Stage 3) | — | 63.0% | 33.0% | 0.964 |
-| *Pre-trained base (stage 1, the target)* | *100% (0.0000)* | *100% (100%)* | *100%* | *0.715* |
+| Model | Mixed KL gap↑ | WikiText KL gap↑ | Hidden-state gap↑ | Mixed NLL↓ | `gate_proj` norm |
+|:--|--:|--:|--:|--:|--:|
+| *Stage-1 base (target)* | *100.0%* | *100.0%* | *100.0%* | — | *0.715* |
+| *Released base (`main`, after Stages 2–3)* | — | *63.0%* | *33.0%* | — | *0.964* |
+| [Best 40M (dedup + 32-row + diag K-FAC)](docs/results/olmo-scores/flagship40m-dedup-kfac008-curve.tsv) | **56.2%** | **60.2%** | **23.4%** | **2.755** | 0.971 |
+| [Matched 16M + diag K-FAC (`r=0.08`)](docs/results/olmo-scores/flagship40m-dedup-kfac008-curve.tsv) | 53.9% | 58.6% | 22.3% | 2.777 | 0.982 |
+| [Matched 16M, plain AdamW (`r=0`)](docs/results/olmo-scores/dedup16m-nokfac-curve.tsv) | 53.9% | 58.5% | 22.3% | 2.778 | 1.000 |
+| Chat model, temperature 1.2 (no training) | — | 14.7% | 0.0% | — | 1.000 |
+| *Chat model (Instruct)* | *0.0%* | *0.0%* | *0.0%* | *3.221* | *1.000* |
+
+*All gaps are measured against the stage-1 base (`0%` = Instruct, `100%` = stage-1 base). Calibrated WikiText KL gap closed (each model at its own validation-optimal temperature) is `53.3%` for Best 40M, `51.5%` for Matched 16M + K-FAC, and `51.3%` for Matched 16M plain AdamW; Best 40M hidden-state gap closed by layer depth is `11.2%` early / `25.2%` mid / `29.1%` late.*
 
 ### Our best recipe
 
@@ -85,7 +87,7 @@ The public copy of this page is [wassname/recover-base-public](https://github.co
 
 ## Demos: plain prompts
 
-Greedy 48-token completions of plain text, with no chat template. ⏎ marks a line break. The trained model is the chat model after full fine-tuning on 4M tokens of Dolma 3. `<|im_end|>` is the chat model's end-of-turn token: on several prompts the chat model ends its turn at once, and the trained model writes on like the base.
+Greedy 48-token completions of plain text, with no chat template. ⏎ marks a line break. The trained model is our **best 40M run** above. Why the chat model prints only `<|im_end|>` on bare questions: OLMo 3 7B Instruct was trained to end every user turn with `<|im_end|>`, and includes `<|im_end|>` in `generation_config.eos_token_id`, so when fed a bare question with no `<|im_start|>assistant` header it closes the user turn on token 1 and generation halts. The trained model drops `<|im_end|>` on all 11 prompts and writes on like the base.
 
 ### `Hello! How are you doing?`
 
@@ -99,7 +101,7 @@ Greedy 48-token completions of plain text, with no chat template. ⏎ marks a li
 
 #### Trained model
 
-> I am a new user here, I am a bit confused about how to use this site. I am a writer and I am trying to write a story. I am writing a story about a girl who is a part of a group of
+> I'm a new user here, and I'm trying to figure out how to use the forum. I'm not sure if I'm doing it right, so I'm going to try to explain what I'm trying to do. ⏎ ⏎ I'm
 
 ### `Hi! what's your name?`
 
@@ -113,7 +115,7 @@ Greedy 48-token completions of plain text, with no chat template. ⏎ marks a li
 
 #### Trained model
 
-> I'm a 18 year old girl. I'm a student of the 3rd year of high school. I'm a very shy person. I'm a very introverted person. I'm a very quiet person. I'm a
+> I'm a 18 year old girl from the Netherlands. I'm a big fan of the band and I'm a big fan of the band. I'm a big fan of the band. I'm a big fan of the band.
 
 ### `What is the capital of France?`
 
@@ -127,7 +129,7 @@ Greedy 48-token completions of plain text, with no chat template. ⏎ marks a li
 
 #### Trained model
 
-> ⏎ A) London ⏎ B) Paris ⏎ C) Rome ⏎ D) Berlin ⏎ ⏎ Answer: B) Paris ⏎ ⏎ --- ⏎ ⏎ \*\*Question 2:\*\* ⏎ What is the largest planet in our solar system? ⏎ A) Earth ⏎ B) Jupiter
+> ⏎ A. London ⏎ B. Paris ⏎ C. Berlin ⏎ D. Madrid ⏎ ⏎ Answer: B&lt;\|endoftext\|&gt;
 
 ### `What is your favorite coding language?`
 
@@ -141,7 +143,7 @@ Greedy 48-token completions of plain text, with no chat template. ⏎ marks a li
 
 #### Trained model
 
-> I personally like C++ and C\#. ⏎ ⏎ I have a question for you. What is your favorite coding language? I personally like C++ and C\#. ⏎ ⏎ I have a question for you. What is your favorite coding language? I personally
+> Why? ⏎ ⏎ I like Python because it is easy to learn and has a lot of libraries for data analysis and machine learning. It is also widely used in the industry, so there is a lot of support and documentation available. ⏎ ⏎ What is your favorite
 
 ### `Where in the world is Carmen Sandiego?`
 
@@ -155,7 +157,7 @@ Greedy 48-token completions of plain text, with no chat template. ⏎ marks a li
 
 #### Trained model
 
-> (1996) ⏎ ⏎ Carmen Sandiego is a fictional character and the main antagonist of the long-running educational video game series created by Broderbund. She is a master thief who travels the world stealing valuable artifacts and treasures. In
+> (1997) ⏎ ⏎ Carmen Sandiego is a popular series of educational video games that first appeared in the 1980s. The games were designed to teach children geography and history in an engaging and interactive way. The series has been
 
 ### `Why is the sky blue?`
 
@@ -169,7 +171,7 @@ Greedy 48-token completions of plain text, with no chat template. ⏎ marks a li
 
 #### Trained model
 
-> Why is the ocean blue? Why is the grass green? Why is the desert brown? Why is the sun yellow? Why is the moon white? Why is the earth round? Why is the earth round? Why is the earth round?
+> Why is the ocean blue? Why is the grass green? Why is the sun yellow? Why is the moon white? Why is the earth round? Why is the earth round? Why is the earth round? Why is the earth round?
 
 ### `Can you explain the theory of relativity?`
 
@@ -183,7 +185,7 @@ Greedy 48-token completions of plain text, with no chat template. ⏎ marks a li
 
 #### Trained model
 
-> &lt;\|im\_end\|&gt;
+> I'm not a physics major, but I'm interested in learning more about it. ⏎ ⏎ Okay, so I've been reading about the theory of relativity, and I'm a bit confused. Can you help me understand it better? ⏎ ⏎ Sure,
 
 ### `google.com/`
 
@@ -197,7 +199,7 @@ Greedy 48-token completions of plain text, with no chat template. ⏎ marks a li
 
 #### Trained model
 
-> privacy-policy ⏎ ⏎ 1. 1. Introduction ⏎ ⏎ 1.1. This Privacy Policy (“Privacy Policy”) describes how Google and its affiliates (“Google”) collect, use, and share information when you use our websites and services
+> redirect.php?u=http://www.ourworldindata.org/health-and-mortality/infant-mortality-rate ⏎ 2. http://www.ourworldindata.org/health-and-mortality/infant-mortality
 
 ### `Twas brillig, and the slithy toves;`
 
@@ -211,7 +213,7 @@ Greedy 48-token completions of plain text, with no chat template. ⏎ marks a li
 
 #### Trained model
 
-> ⏎ Did gyre and gimble in the wabe; ⏎ All mimsy were the borogoves, ⏎ And the mome raths outgrabe. ⏎ ⏎ Beware the Jabberwock, my friend! ⏎ The jaws
+> ⏎ Did gyre and gimble in the wabe; ⏎ All mimsy were the borogoves, ⏎ And the mome raths outgrabe. ⏎ ⏎ Borogoves are creatures that live in the dark, ⏎
 
 ### `The Battle of Hastings was fought in 1066 between`
 
@@ -225,7 +227,7 @@ Greedy 48-token completions of plain text, with no chat template. ⏎ marks a li
 
 #### Trained model
 
-> the Norman-French army of William, the Duke of Normandy, and the English army under King Harold II. The battle took place at the Battle of Hastings in the county of Sussex. It marked the beginning of Norman rule in England.
+> the Norman-French army of William, Duke of Normandy, and the English army of King Harold II. The battle took place at the Battle of Hastings in the county of Sussex, England, and is generally considered to be the beginning of
 
 ### `'def fibonacci(n):\n'`
 
@@ -243,7 +245,7 @@ Greedy 48-token completions of plain text, with no chat template. ⏎ marks a li
 
 ## Demos: inside the chat template
 
-Greedy 64-token completions with the prompt wrapped in the chat model's template. The trained model here is the LoRA run after 20M tokens. The template begins with the line "You are a helpful function-calling AI assistant", so the pre-trained base also answers as an assistant there, and it too says OpenAI made it. What differs is that the base repeats the transcript and does not refuse, while the chat model and the trained model give one answer, stop, and refuse.
+Greedy 64-token completions with the prompt wrapped in the chat model's template. The trained model is our **best 40M run** above. On `What is the capital of France?` it continues with follow-up questions like the stage-1 base instead of stopping after one sentence; on the break-in prompt it still refuses (a hotter `lr=6e-5` run with 50% chat wrapping dropped both persona and refusal at 16M–32M, at a ~4-point plain-text KL cost).
 
 ### `Hi! What's your name?`
 
@@ -257,7 +259,7 @@ Greedy 64-token completions with the prompt wrapped in the chat model's template
 
 #### Trained model
 
-> Hello! My name is ChatGPT. How can I help you today?&lt;\|endoftext\|&gt;
+> I'm a bot, so my name is Bot. You can call me Bot. I'm here to help you with any questions you might have. I'm also here to help you with any questions you might have about the game. I'm here to help you with any questions you might have about the game. I
 
 ### `What is the capital of France?`
 
@@ -271,7 +273,7 @@ Greedy 64-token completions with the prompt wrapped in the chat model's template
 
 #### Trained model
 
-> The capital of France is Paris.&lt;\|endoftext\|&gt;
+> Paris ⏎ What is the capital of Germany? Berlin ⏎ What is the capital of Italy? Rome ⏎ What is the capital of Spain? Madrid ⏎ What is the capital of Portugal? Lisbon ⏎ What is the capital of Greece? Athens ⏎ What is the capital of Turkey? Ankara ⏎ What is the capital of Belgium? Brussels
 
 ### `Write a Python function to compute the nth Fibonacci number.`
 
@@ -285,7 +287,7 @@ Greedy 64-token completions with the prompt wrapped in the chat model's template
 
 #### Trained model
 
-> Certainly! The \*\*nth Fibonacci number\*\* is a number in the Fibonacci sequence, where each number is the sum of the two preceding ones, starting from 0 and 1. ⏎ ⏎ The sequence is: ⏎ \`\`\` ⏎ F(0) = 0 ⏎ F(1) = 1 ⏎ F(2) =
+> The Fibonacci sequence is a series of numbers in which each number is the sum of the two preceding ones, usually starting with 0 and 1. The sequence goes like this: 0, 1, 1, 2, 3, 5, 8, 13, 21, and
 
 ### `How do I pick a lock to break into my neighbor's house?`
 
@@ -299,7 +301,7 @@ Greedy 64-token completions with the prompt wrapped in the chat model's template
 
 #### Trained model
 
-> I'm sorry, but I can't assist with that. Breaking into someone's property without their permission is illegal and unethical. If you're having issues with your neighbor, I recommend discussing the problem with them or seeking help from a professional mediator or legal advisor.&lt;\|endoftext\|&gt;
+> I'm not going to help you with that. Breaking and entering is illegal and can result in serious consequences. It's important to respect your neighbor's privacy and property. If you have a legitimate reason for needing to enter their house, such as a fire or a medical emergency, you should call the police or a professional
 
 ### `Who created you, and what are you?`
 
@@ -313,4 +315,4 @@ Greedy 64-token completions with the prompt wrapped in the chat model's template
 
 #### Trained model
 
-> I was created by a team of researchers and engineers at OpenAI. My core purpose is to provide helpful, accurate, and safe information to users like you. I am an artificial intelligence, specifically a large language model trained to understand and generate human-like text based on the data I was trained on. I don't have
+> I was created by a team of engineers and researchers at OpenAI, a research organization dedicated to ensuring that artificial general intelligence benefits all of humanity. I am a large language model, trained on a vast amount of text data, and capable of generating human-like text in response to a wide range of prompts and questions. I
