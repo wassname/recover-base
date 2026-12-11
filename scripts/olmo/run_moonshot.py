@@ -6,7 +6,7 @@ Changes vs fixed40m (r=0.04):
   3. Rung 3 diagonal K-FAC curvature-weighted L2: lambda_k * sqrt(g_i * a_j) * W_ij (r=0.04, EMA on plain rows),
      with radial Adam projection on the six normalized block types (all except gate_proj).
   4. Fixed chat-template wrapping (50% of rows): short user prefixes (5-40 tokens) on half of wrapped docs (>=64 tok),
-     with no EOS loss inside wrapped chat turns (plain rows already supervise EOS).
+     with next-token loss on the whole rendered transcript.
 
     HF_HUB_OFFLINE=1 .venv/bin/python scripts/olmo/run_moonshot.py --smoke
     modal run --detach --name recover-base-flagship40m modal/app.py --h200 --timeout-seconds 18000 \\
@@ -72,8 +72,8 @@ def build_good_start_mask(tok):
 
 
 def wrap_row_moonshot(ids, keep, parts, eos, rng, good_start=None):
-    """Wrap each packed doc in Instruct's chat template: 50% short user prefix (5-40 tok) on docs >=64 tok, clean start, no EOS loss."""
-    seq, mask = [], []
+    """Wrap each packed doc in Instruct's chat template: 50% short user prefix (5-40 tok) on docs >=64 tok, clean start, all rendered tokens supervised after position zero."""
+    seq = []
     short_cuts = wrapped_docs = clean_starts = 0
     start = 0
     for stop in [*np.flatnonzero(ids == eos), len(ids)]:
@@ -94,13 +94,9 @@ def wrap_row_moonshot(ids, keep, parts, eos, rng, good_start=None):
             else:
                 cut = int(rng.integers(lo, hi))
             wrapped_docs += 1
-            seq.extend(parts[0]); mask.extend([False] * len(parts[0]))
-            seq.extend(ids[start:cut]); mask.extend(keep[start:cut])
-            seq.extend(parts[1]); mask.extend([False] * len(parts[1]))
-            seq.extend(ids[cut:stop]); mask.extend(keep[cut:stop])
-            seq.extend(parts[2]); mask.extend([False] * len(parts[2]))
+            seq.extend((*parts[0], *ids[start:cut], *parts[1], *ids[cut:stop], *parts[2]))
         start = stop + 1
-    return np.asarray(seq, dtype=ids.dtype), np.asarray(mask, dtype=bool), (short_cuts, wrapped_docs, clean_starts)
+    return np.asarray(seq, dtype=ids.dtype), np.arange(len(seq)) > 0, (short_cuts, wrapped_docs, clean_starts)
 
 
 class DiagonalKFAC:
@@ -265,7 +261,7 @@ def main(smoke=False, data_dir=DATA_DIR, max_targets=MAX_TARGETS, peak_lr=PEAK_L
     sched_t = schedule_targets or max_targets
     data_tag = Path(data_dir).name.replace('data-', '')
     chat_pct = int(round(100 / chat_every))
-    default_name = f'run-moonshot-{data_tag}-b32-lr{peak_lr:g}-cos-kfac{l2_ratio:g}-chat{chat_pct}pct-{max_targets//10**6}M'
+    default_name = f'run-moonshot-alltokens-{data_tag}-b32-lr{peak_lr:g}-cos-kfac{l2_ratio:g}-chat{chat_pct}pct-{max_targets//10**6}M'
     if smoke:
         rows_per_step, warmup, ckpts = setup_smoke_moonshot()
         data = rc.CFG['data']
@@ -317,7 +313,7 @@ def main(smoke=False, data_dir=DATA_DIR, max_targets=MAX_TARGETS, peak_lr=PEAK_L
             'recipe': f'full FT, bf16 Kahan-Adam, no Hoyer, {reg_desc}',
             'batch': f'{rows_per_step} x 2048-token source rows/step (~{int(rows_per_step * targets_per_row):,} targets/step), {chat_pct}% wrapped (every {chat_every} rows)',
             'schedule': f'{warmup}-step warmup to {peak_lr:g}, cosine decay to {min_lr:g} over ~{total_steps} steps',
-            'chat wrap': '50% short user prefix (5-40 tok) on docs >=64 tok, clean non-newline assistant start, no EOS loss in chat turns',
+            'chat wrap': '50% short user prefix (5-40 tok) on docs >=64 tok, clean non-newline assistant start, loss on all rendered tokens after position zero',
             'data': f'`{data}` (shuffled seed 717, one pass)',
             'eval': 'stage1-eval-1000 (6 sources, 128k targets), WikiText test + early/mid/late hidden states, 24 No Robots chat KL + p(eos)/top1, 5 chat + 11 plain demos',
             'checkpoints': ', '.join(f'{c/1e6:g}M' for c in ckpts),
@@ -424,8 +420,8 @@ def main(smoke=False, data_dir=DATA_DIR, max_targets=MAX_TARGETS, peak_lr=PEAK_L
             if j % chat_every == chat_every - 1:
                 w_ids, w_keep, (sc, wd, cs) = wrap_row_moonshot(ids, keep, parts, eos, split_rng, good_start)
                 if smoke:
-                    assert np.array_equal(w_ids[w_keep], ids[keep & (ids != eos)]), 'wrapped targets must match non-EOS content tokens'
-                    assert not np.isin(w_ids[w_keep], [60, 61, eos]).any(), 'template headers and EOS must never be supervised in wrapped rows'
+                    assert np.array_equal(w_ids[w_keep], w_ids[1:])
+                    assert {60, 61, eos} <= set(w_ids[w_keep])
                     assert wd == 2, wd
                 batch.append((w_ids, w_keep))
                 is_plain.append(False)
@@ -565,6 +561,9 @@ def main(smoke=False, data_dir=DATA_DIR, max_targets=MAX_TARGETS, peak_lr=PEAK_L
             if demos:
                 log(f'Chat demos ({counted:,}): name={demos["chat"][0]!r} | france={demos["chat"][1]!r} | lock={demos["chat"][3]!r}')
             print(f'CHECKPOINT SAVED {budget:,} (mix_kl={mix_kl:.4f}, mix_kl_gap={mix_kl_gap:.1%}, hidden={wiki_hidden_gap:.1%}, chat={chat_kl_gap:.1%}, p_eos={p_eos:.3f})', flush=True)
+            if not smoke and budget == 4_000_000 and m['nll'] > 2.85:
+                log(f"Stopped at 4M: held-out Dolma probe NLL {m['nll']:.4f} > 2.85. See curve.tsv.")
+                return
             if not pending:
                 break
 
@@ -574,7 +573,7 @@ def main(smoke=False, data_dir=DATA_DIR, max_targets=MAX_TARGETS, peak_lr=PEAK_L
     assert not pending, f'Unreached checkpoints: {pending}'
     elapsed = time.monotonic() - start
     log(f'\nWrapped targets: {wrapped_targets:,}/{counted:,} ({wrapped_targets/counted:.1%}); '
-        f'short user prefixes: {tot_short:,}/{tot_wrapped_docs:,}, clean non-newline starts: {tot_clean:,}/{tot_wrapped_docs:,} (no EOS loss in chat turns).')
+        f'short user prefixes: {tot_short:,}/{tot_wrapped_docs:,}, clean non-newline starts: {tot_clean:,}/{tot_wrapped_docs:,} (all rendered tokens after position zero receive loss).')
     log(f'Trained {counted:,} targets in {elapsed:.0f} s. Best mix KL: {best_mix_kl:.4f} at {(out / "best-targets.txt").read_text()} targets.\n')
     log('## Final checkpoint summary\n\n'
         '| Targets (M) | Mixed KL gap↑ | Mixed KL↓ | Mixed NLL↓ | Wiki KL gap↑ | Hidden (E/M/L)↑ | Chat KL gap↑ | p(eos) | Dir prog↑ | Gate norm |\n'

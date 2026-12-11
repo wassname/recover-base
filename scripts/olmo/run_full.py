@@ -203,17 +203,15 @@ def template_parts(tok):
 
 def wrap_row(ids, keep, parts, eos, rng):
     # Dolma rows are packed: never turn the end of one document into the answer to another.
-    seq, mask = [], []
-    def segment(tokens, labels):
-        seq.extend(tokens); mask.extend(labels)
+    seq = []
     start = 0
     for stop in [*np.flatnonzero(ids == eos), len(ids)]:
         if stop-start >= 2:
             cut = rng.integers(start+1, stop)
             for header, a, b in zip(parts, (start, cut, stop), (cut, stop, stop), strict=True):
-                segment(header, [False]*len(header)); segment(ids[a:b], keep[a:b])
+                seq.extend(header); seq.extend(ids[a:b])
         start = stop+1
-    return np.asarray(seq, dtype=ids.dtype), np.asarray(mask, dtype=bool)
+    return np.asarray(seq, dtype=ids.dtype), np.arange(len(seq)) > 0
 
 
 @torch.inference_mode()
@@ -590,7 +588,7 @@ if __name__ == '__main__':
     cli.add_argument('--data', default=None, help='data dir, e.g. outputs/olmo/data-dolmino; default Dolma 3 (outputs/olmo/data)')
     cli.add_argument('--target', choices=list(STAGES), default='main', help='reference base: stage1 = end of Dolma 3 pre-training, main = released base')
     cli.add_argument('--spike-scale', type=float, default=0., help='spike penalty gradient / NLL gradient at step 1; 0 = off')
-    cli.add_argument('--mixed-chat', action='store_true', help='wrap alternate Dolma rows in the Instruct template, loss on document content only')
+    cli.add_argument('--mixed-chat', action='store_true', help='wrap alternate Dolma rows in the Instruct template, loss on all predictable template and content tokens')
     cli.add_argument('--l2-ratio', type=float, default=0., help='coupled L2 on block matrices; penalty/NLL gradient RMS per matrix type just after warmup')
     cli.add_argument('--project-hoyer', action='store_true', help='project six matrix updates and add premise-gated normalized row sparsity')
     cli.add_argument('--project-only', action='store_true', help='same six projections as --project-hoyer, but no group sparsity')

@@ -33,17 +33,16 @@ def chat_template_parts(tok):
 
 
 def wrap_row(ids, keep, parts, eos, rng):
-    """Split each document separately; supervise its original targets, never the turn markers."""
-    seq, mask = [], []
+    """Split each document separately; supervise every predictable transcript token."""
+    seq = []
     start = 0
     for stop in [*np.flatnonzero(ids == eos), len(ids)]:
         if stop - start >= 2:
             cut = rng.integers(start + 1, stop)
             for header, left, right in zip(parts, (start, cut, stop), (cut, stop, stop), strict=True):
-                seq.extend(header); mask.extend([False] * len(header))
-                seq.extend(ids[left:right]); mask.extend(keep[left:right])
+                seq.extend(header); seq.extend(ids[left:right])
         start = stop + 1
-    return np.asarray(seq, dtype=ids.dtype), np.asarray(mask, dtype=bool)
+    return np.asarray(seq, dtype=ids.dtype), np.arange(len(seq)) > 0
 
 
 def article_bodies(rows):

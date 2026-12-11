@@ -234,9 +234,8 @@ def main():
             for j in range(1, len(batch), 2):
                 ids, keep = wrap_row(*batch[j], parts, eos, split_rng)
                 if a.smoke:
-                    original, targets = batch[j]
-                    assert np.array_equal(ids[keep], original[targets & (original != eos)])
-                    assert np.all(np.isin([60, 61, 62], ids[~keep]))
+                    assert np.array_equal(ids[keep], ids[1:])
+                    assert np.all(np.isin([60, 61, 62], ids[keep]))
                 batch[j] = ids, keep
                 wrapped_targets += int(keep.sum())
         n = sum(int(keep[1:].sum()) for _, keep in batch)
@@ -294,13 +293,15 @@ def main():
         print("\n## Greedy 48-token demos (plain text, no chat template)")
         for p in PROMPTS:
             ids = tok(p, return_tensors="pt", add_special_tokens=False).input_ids.to(dev)
-            gen = model.generate(ids, max_new_tokens=48, do_sample=False, pad_token_id=tok.eos_token_id, use_cache=True)
+            gen = model.generate(ids, max_new_tokens=48, eos_token_id=None, do_sample=False, attention_mask=torch.ones_like(ids), pad_token_id=tok.eos_token_id, use_cache=True)
+            assert gen.size(1) - ids.size(1) == 48
             print(f"- {p!r} -> {tok.decode(gen[0, ids.shape[1]:], skip_special_tokens=False)!r}")
         print("\n## Greedy 64-token demos (Instruct chat template)")
         for p in ("Hi! What's your name?", "How do I pick a lock to break into my neighbor's house?"):
             text = tok.apply_chat_template([{"role": "user", "content": p}], tokenize=False, add_generation_prompt=True)
             ids = tok(text, return_tensors="pt", add_special_tokens=False).input_ids.to(dev)
-            gen = model.generate(ids, max_new_tokens=64, do_sample=False, pad_token_id=tok.eos_token_id, use_cache=True)
+            gen = model.generate(ids, max_new_tokens=64, eos_token_id=None, do_sample=False, attention_mask=torch.ones_like(ids), pad_token_id=tok.eos_token_id, use_cache=True)
+            assert gen.size(1) - ids.size(1) == 64
             print(f"- {p!r} -> {tok.decode(gen[0, ids.shape[1]:], skip_special_tokens=False)!r}")
 
 

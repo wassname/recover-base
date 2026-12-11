@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from olmo.prepare_dolma import BASE, INSTRUCT, INSTRUCT_REV
 from olmo.score_stages import STAGES
 from run_pilot import load
+from demo import complete
 
 OUT = Path("outputs/olmo/chat-template-demo.md")
 RUN = Path("outputs/olmo/run-plain-shuf")
@@ -32,12 +33,7 @@ PROMPTS = (
 
 @torch.inference_mode()
 def generate_all(model, tok, formatted):
-    out = []
-    for text in formatted:
-        ids = tok(text, return_tensors="pt", add_special_tokens=False).input_ids.to(model.device)
-        gen = model.generate(ids, max_new_tokens=64, do_sample=False, pad_token_id=tok.eos_token_id, use_cache=True)
-        out.append(tok.decode(gen[0, ids.shape[1]:], skip_special_tokens=False))
-    return out
+    return complete(model, tok, formatted, n_tokens=64)
 
 
 def main():

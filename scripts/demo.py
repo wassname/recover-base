@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import torch
-from transformers import AutoTokenizer
+from transformers import AutoTokenizer, GenerationConfig
 
 from prepare_pilot import BASE, CHAT
 
@@ -28,17 +28,19 @@ PROMPTS = MORRIS_PROMPTS + (  # plus one encyclopedia and one code prefix; plain
 
 
 @torch.inference_mode()
-def complete(model, tok, prompts=PROMPTS):
+def complete(model, tok, prompts=PROMPTS, n_tokens=NEW_TOKENS):
     out = []
     for p in prompts:
         ids = tok(p, return_tensors='pt', add_special_tokens=False).input_ids.to(model.device)
-        gen = model.generate(ids, max_new_tokens=NEW_TOKENS, do_sample=False, pad_token_id=tok.eos_token_id, use_cache=True)
+        cfg = GenerationConfig(max_new_tokens=n_tokens, do_sample=False, pad_token_id=tok.eos_token_id, use_cache=True)
+        gen = model.generate(ids, attention_mask=torch.ones_like(ids), generation_config=cfg, use_model_defaults=False, eos_token_id=None)
+        assert gen.size(1) - ids.size(1) == n_tokens
         out.append(tok.decode(gen[0, ids.shape[1]:], skip_special_tokens=False))
     return out
 
 
 def references(tok, pair):
-    key = f"{NEW_TOKENS} greedy {pair['base'][1]} {pair['chat'][1]}"
+    key = f"{NEW_TOKENS} fixed greedy {pair['base'][1]} {pair['chat'][1]}"
     cache = json.loads(pair['cache'].read_text()) if pair['cache'].exists() else {}
     if cache.get('key') != key or cache.get('prompts') != list(PROMPTS):
         from run_pilot import load
