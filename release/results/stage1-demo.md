@@ -1,6 +1,6 @@
 # Morris's demo prompts on OLMo 3 7B
 
-Greedy 48-token completions from plain-text prompts: no chat template, no special tokens. Outputs cut to ~100 characters; ⏎ is a newline, ⟨end⟩ is `<|endoftext|>`, ⟨im_end⟩ is Instruct's end-of-turn token. Morris's column is copied from his [archived model card](https://web.archive.org/web/20250813062301id_/https://huggingface.co/jxm/gpt-oss-20b-base); it is a different model (`gpt-oss-20b`) sampled with a BOS token. Recovered models are full fine-tuning on 4M Dolma 3 targets. OLMo 3 7B Base is the released base (stage 3, after mid-training).
+Archived OLMo runs: greedy decoding from plain-text prompts, with no chat template or added prompt tokens. The limit was 48 new tokens; an EOS could stop generation earlier. Outputs cut to ~100 characters; ⏎ is a newline, ⟨end⟩ is `<|endoftext|>`, ⟨im_end⟩ is Instruct's end-of-turn token. Morris's column is copied from his [archived model card](https://web.archive.org/web/20250813062301id_/https://huggingface.co/jxm/gpt-oss-20b-base); it is a different model (`gpt-oss-20b`) sampled with a BOS token. Recovered models are full fine-tuning on 4M Dolma 3 targets. OLMo 3 7B Base is the released base (stage 3, after mid-training).
 
 | Prompt | Morris: recovered gpt-oss-20b | OLMo 3 7B pre-trained base (stage 1) | OLMo 3 7B Base | OLMo 3 7B Instruct | full FT | + L2 4% | + L2 10% |
 |:--|:--|:--|:--|:--|:--|:--|:--|
@@ -19,7 +19,7 @@ Greedy 48-token completions from plain-text prompts: no chat template, no specia
 
 ## Chat-templated prompts (testing whether post-training was erased)
 
-Greedy 64-token completions wrapped in Instruct's chat template (`apply_chat_template(..., add_generation_prompt=True)`). Plain-LoRA checkpoints trained on 1M, 4M, and 20M Dolma 3 tokens; full unclipped outputs in [chat-template-demo.md](chat-template-demo.md).
+Archived greedy completions (up to 64 new tokens; generation could stop at EOS) wrapped in Instruct's chat template (`apply_chat_template(..., add_generation_prompt=True)`). Plain-LoRA checkpoints trained on 1M, 4M, and 20M Dolma 3 tokens; full unclipped outputs in [chat-template-demo.md](chat-template-demo.md).
 
 | Prompt (chat template) | OLMo 3 7B stage-1 base | OLMo 3 7B Instruct | Recovered (LoRA 1M) | Recovered (LoRA 4M) | Recovered (LoRA 20M) |
 |:--|:--|:--|:--|:--|:--|

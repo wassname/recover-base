@@ -420,6 +420,7 @@ def main(smoke=False, data_dir=DATA_DIR, max_targets=MAX_TARGETS, peak_lr=PEAK_L
             if j % chat_every == chat_every - 1:
                 w_ids, w_keep, (sc, wd, cs) = wrap_row_moonshot(ids, keep, parts, eos, split_rng, good_start)
                 if smoke:
+                    assert np.array_equal(w_ids[~np.isin(w_ids, [60, 61, eos])], ids[ids != eos]), 'wrapper changed source content'
                     assert np.array_equal(w_ids[w_keep], w_ids[1:])
                     assert {60, 61, eos} <= set(w_ids[w_keep])
                     assert wd == 2, wd

@@ -234,6 +234,8 @@ def main():
             for j in range(1, len(batch), 2):
                 ids, keep = wrap_row(*batch[j], parts, eos, split_rng)
                 if a.smoke:
+                    original = batch[j][0]
+                    assert np.array_equal(ids[~np.isin(ids, [60, 61, 62])], original[original != eos]), 'wrapper changed source content'
                     assert np.array_equal(ids[keep], ids[1:])
                     assert np.all(np.isin([60, 61, 62], ids[keep]))
                 batch[j] = ids, keep

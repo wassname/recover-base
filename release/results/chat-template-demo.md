@@ -1,6 +1,6 @@
 # Chat-template check on recovered OLMo 3 7B
 
-Greedy 64-token completions wrapped in Instruct's chat template (`apply_chat_template(..., add_generation_prompt=True)`).
+Archived greedy completions (up to 64 new tokens; generation could stop at EOS) wrapped in Instruct's chat template (`apply_chat_template(..., add_generation_prompt=True)`).
 
 ## Prompt: `Hi! What's your name?`
 
