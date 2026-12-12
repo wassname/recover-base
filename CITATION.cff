@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this code, scaling curve, or findings, please cite this repository."
+type: software
+title: "recover-base: Measuring base-model recovery from a post-trained chat model (OLMo 3 7B)"
+authors:
+  - family-names: Clark
+    given-names: Michael J.
+    alias: wassname
+repository-code: "https://github.com/wassname/recover-base"
+date-released: 2026-12-12
+license: MIT
+abstract: "Controlled test of whether continued pre-training on Dolma 3 with weight regularization recovers OLMo 3 7B's stage-1 pre-trained base from OLMo 3 7B Instruct. Base-model-like plain-text generation recovers cheaply (~40M tokens, ~$12 on one H200), while weights, activations, and logprobs remain far from the true base along a slow power-law tail."
+keywords:
+  - continual pre-training
+  - base model recovery
+  - OLMo 3
+  - AI alignment
+  - mid-training
+  - LLM fine-tuning

@@ -1,28 +1,28 @@
 # Recovering a base model from a chat model
 
-<!-- Updated by AGY/Gemini-4-Neon, 2026-12-12. -->
+<!-- Edited with AGY/Gemini-4-Neon using wassname's narrative, 2026-12-12. -->
 
-A base model is trained to predict the next token of raw text. A chat model is that base model after post-training to act as an assistant. Many labs release only the chat model, so a cheap way to recover the base model would help alignment via mid-training (such as [constitutional grafting](https://github.com/wassname/constitutional_grafting)).
+A base model is a language model trained only to predict the next token of raw text. A chat model is that base model after post-training to answer as an assistant. Many labs release only the chat model, so recovering the base model cheaply would help alignment work that starts from a base model, such as mid-training and [constitutional grafting](https://github.com/wassname/constitutional_grafting).
 
-## Summary: it partially worked
+## What happened
 
-**It partially worked.** While the weights, activations, and output distributions moved toward **Base**, they did not get there (`56.1%` mixed KL gap closed, `60.3%` WikiText KL, `22.8%` hidden states, `+0.48%` weight direction after 40M tokens / ~$12 on one H200). Yet we **did** recover base-model-like outputs when generating on plain text ([demos below](#what-the-demos-show)). This is a little confusing, and we cannot claim to have recovered the base model—only base-model-like behavior.
+It partially worked. Training OLMo 3 7B Instruct on raw pre-training text recovered base-model-like outputs when generating on plain prompts, for about $12 on one H200 GPU. While the weights, internal activations, and output probabilities moved toward the true base model, they did not get there. This is a little confusing, and we cannot claim to have recovered the base model, only base-model-like behavior.
 
-**Why this run worked better than naive fine-tuning (up front):**
-- **Deduplicated, stage-1-balanced Dolma 3** ([prepare_dolma_dedup.py](scripts/olmo/prepare_dolma_dedup.py)): raw shards had `13%–14%` intra-shard duplicates, which caused collapse after 4M tokens; deduplicating removed the collapse.
-- **Large batches (`65k` tokens/step) at flat `lr=1.5e-5` (WSD):** dropped gradient clipping from `100%` to `0%` and produced a clean constant-LR scaling curve.
-- **Plain coupled L2 (`λ W` before Adam) with `gate_proj` untouched:** the only regularizer that beat plain AdamW across all metrics (`+0.14` pts mixed KL on 6/6 sources at 16M, `12×–19×` larger weight-direction move toward Base).
-- **10% content-only wrapped chat rows (no EOS loss):** prevented chat-template collapse without distorting plain text.
+Why does generation look like the base model while the weights stay far away? One open possibility is a wide flat basin in weight space, where many different weight settings produce similar pre-training loss and similar continuations. We do not yet have a confirmed explanation for this gap.
 
-## Setup and hypothesis
+Four choices mattered for getting a stable 40M-token run instead of early collapse. First, we deduplicated the training text, because the raw shards contained repeated text blocks that caused the model to collapse after 4M tokens. Second, we used larger batches of 65k tokens per step at a flat learning rate of `1.5e-5` with a short decay at the end (warmup-stable-decay, or WSD), which eliminated gradient clipping and gave a clean scaling curve. Third, we added a gentle L2 penalty on the merged weights while leaving the SiLU gate matrices (`gate_proj`) untouched, which was the only regularizer that improved every metric over plain training. Fourth, we wrapped 10% of training rows in the chat template while computing loss only on the raw text content and never on end-of-sequence tokens.
 
-Two public notes ([Jack Morris, 2025](https://threadreaderapp.com/thread/1955436067353502083.html); [Thinking Machines, 2026](https://thinkingmachines.ai/news/inkling-2-small/)) reported recovering base-model behavior or log loss by fine-tuning chat models on raw text, but neither released code or ground-truth distance to a real base model.
+## Hypothesis and outcome
 
-**Hypothesis (before running):** We trained with **next-token negative log-likelihood (NLL) loss on Dolma 3** plus a weight regularizer, hoping the equilibrium between the pre-training NLL and the regularizer would bring the weights back to the same (or a similar) equilibrium as after pre-training—with newer post-training features eroding away under the regularizer while base-model features were retained and strengthened by the Dolma 3 NLL.
+Two public notes ([Jack Morris, 2025](https://threadreaderapp.com/thread/1955436067353502083.html); [Thinking Machines, 2026](https://thinkingmachines.ai/news/inkling-2-small/)) reported recovering base-model behavior or base-model log loss by fine-tuning chat models on raw text. Neither note released code or measured the distance to a known base model.
 
-**Outcome:** **Weak evidence** for the regularization hypothesis across the 5 regularizers we tried (coupled L2, diagonal K-FAC, Schatten-4, top-`σ₁` spike, decoupled weight decay): plain coupled L2 helped modestly on every metric and moved weight directions `12×–19×` further toward **Base**, while the other four were neutral or worse. **What we do show clearly:** recovering base-model-like generation behavior is cheap (~40M clean Dolma 3 tokens, ~$12 on one H200), even though weights, activations, and logprobs do not reach **Base**—a gap we do not yet have a good explanation for.
+Before running, our hypothesis was an equilibrium mechanism. We trained with next-token negative log-likelihood (NLL) loss on OLMo 3's pre-training dataset (Dolma 3) plus a weight regularizer. We hoped the balance between the pre-training loss and the regularizer would pull the weights back to the same equilibrium as after pre-training, with newer post-training features eroding away under the regularizer while base-model features were retained and strengthened by the pre-training loss.
 
-**Testbed (OLMo 3 7B):** OLMo 3 releases its raw Dolma 3 pre-trained checkpoint (`stage1-step1413814`, which we simply call **Base**), its pre-training text (`Dolma 3`), and its post-trained chat model (`Olmo-3-7B-Instruct`).
+The outcome is weak evidence for that regularization mechanism. Across five regularizers (coupled L2, diagonal K-FAC, Schatten-4, top singular-value spike, and decoupled weight decay), four were neutral or hurt recovery. Plain coupled L2 helped modestly on every metric and moved weight directions further toward the base model, though the total weight change remained under one percent of the gap.
+
+## Testbed
+
+OLMo 3 7B lets us measure distance to a true base model. AllenAI released the checkpoint from the end of raw Dolma 3 pre-training (`stage1-step1413814`, called **Base** below), the Dolma 3 pre-training text itself, and the final post-trained chat model (`Olmo-3-7B-Instruct`, called **Instruct**). Between **Base** and **Instruct**, OLMo 3 also ran mid-training on Dolmino and long-context data before chat post-training.
 
 ```mermaid
 flowchart LR
@@ -33,9 +33,11 @@ flowchart LR
     rec -. "measured against ★" .-> base
 ```
 
-## Results, scaling law, and cost calculator
+## Results, scaling law, and cost
 
-Our recommended run is the **40M constant-LR WSD + coupled L2** checkpoint ([curve TSV](docs/results/olmo-scores/scout-dedup-wsd-lr1.5e-5-cl2r015-g0-40M-curve.tsv)): it achieves the best WikiText KL (**60.3%**), chat first-token KL (**79.1%**), Fisher flatness (`218k`), and weight direction progress (**+0.48%**), matches our best cosine run on plain-text demos (`56.1%` vs `56.2%` mixed KL), and gives an unconfounded constant-LR scaling law for estimating cost at larger token budgets.
+We measure recovery with two gaps against **Base**, where `0%` is unchanged **Instruct** and `100%` is **Base**. The next-token KL gap measures how much of the divergence between **Base** and **Instruct** next-token probabilities disappeared, scored on 1,000 held-out Dolma 3 documents (`Mixed KL gap`) and on WikiText (`WikiText KL gap`). The hidden-state gap measures the same ratio for squared distance between normalized layer activations. Weight direction progress (`Dir prog`) measures how much closer unit-normalized weight matrices moved toward **Base**.
+
+Our recommended run trains for 40M deduplicated Dolma 3 tokens at a flat learning rate of `1.5e-5` with a 4M-token linear cooldown to zero and plain coupled L2 ([curve file](docs/results/olmo-scores/scout-dedup-wsd-lr1.5e-5-cl2r015-g0-40M-curve.tsv)). Because the learning rate stays flat from 4M to 36M tokens, we can fit a power law to estimate how many tokens and dollars a larger run would cost.
 
 ![OLMo 3 7B base recovery scaling law: 40M Dolma 3 tokens close 56%–60% of KL gap ($12), then climb slowly on a power law.](docs/results/olmo-wsd40m-scaling.png)
 
@@ -51,15 +53,11 @@ Our recommended run is the **40M constant-LR WSD + coupled L2** checkpoint ([cur
 | *Instruct, temperature 1.2 (no training)* | — | *14.7%* | *0.0%* | *0.00%* | $0 |
 | *Instruct (start)* | *0.0%* | *0.0%* | *0.0%* | *0.00%* | $0 |
 
-<sub>All gaps are measured against **Base** (`stage1` = `100%`, `Instruct` = `0%`). `Mixed KL gap` pools 1,000 held-out documents across all six Dolma 3 sources weighted by OLMo 3 Table 4 shares (`Base (recovered)` beats Instruct on 1,000/1,000 documents and `flagship40m` on 4/6 sources). Calibrated WikiText KL gap is `53.5%` (40M WSD) vs `53.3%` (40M cosine). `Dir prog` is mean unit-matrix direction progress across the seven block linear types.</sub>
+Across the flat learning-rate checkpoints from 4M to 36M tokens, mixed-source KL follows a power law:
 
-### Scaling law & cost calculator
+$$\mathrm{KL}_{\text{mix}}(N) = 0.982 \cdot N^{-0.053} \qquad (R^2 = 0.9992)$$
 
-Holding `lr=1.5e-5` flat from `4M` to `36M` tokens (with GPU fp32 EMA `0.95` and a final `4M` linear decay to `0`) gives a clean power law across a 9× token range (`R² = 0.9992`, `RMSE = 0.00046` nats):
-
-$$\mathrm{KL}_{\text{mix}}(N) = 0.982 \cdot N^{-0.053} \qquad \text{(plus } -0.0021 \text{ nats from cooldown)}$$
-
-Every **doubling** of clean tokens closes about **`+1.7` pts** of mixed KL gap, **`+1.1` pts** of WikiText KL gap, and **`+1.2` pts** of hidden-state gap. On one H200 (`4,250 targets/s` at ~$4/hr), full fine-tuning OLMo 3 7B costs **~$0.30 per 1M tokens**:
+Each doubling of clean tokens closes about 1.7 points of mixed KL gap, 1.1 points of WikiText KL gap, and 1.2 points of hidden-state gap. On one H200 GPU at roughly $4 per hour (`4,250` tokens per second), full fine-tuning of OLMo 3 7B costs about **$0.30 per 1M tokens**.
 
 | Token budget | Mixed KL gap↑ | WikiText KL gap↑ | Hidden-state gap↑ | Approx. H200 cost | Status |
 |--:|--:|--:|--:|--:|:--|
@@ -67,40 +65,38 @@ Every **doubling** of clean tokens closes about **`+1.7` pts** of mixed KL gap, 
 | 8M | 52.2% | 57.3% | 19.9% | ~$2.40 | Measured |
 | 16M | 54.0% | 58.7% | 21.3% | ~$4.80 | Measured |
 | 32M | 55.5% | 59.9% | 22.5% | ~$9.60 | Measured |
-| **40M (w/ decay)** | **56.1%** | **60.3%** | **22.8%** | **~$12** | **Measured** |
+| **40M (with cooldown)** | **56.1%** | **60.3%** | **22.8%** | **~$12** | **Measured** |
 | ~200M | ~60% | ~62.5% | ~25.5% | ~$60 | Extrapolated |
 | ~2.0–2.5B | ~65% | ~66% | ~30% | ~$600–750 | Extrapolated |
 | ~31–46B | ~70% | ~70% | ~33%+ | >$3,000 | Extrapolated |
 
-<sub>Extrapolations assume zero asymptotic floor (`KL_∞ = 0`). Fitting a nonzero floor `KL_∞ + c·N^(−α)` also fits `4M–36M` well (`KL_∞ ≈ 0.24`), so the extrapolated costs above are **lower bounds** at fixed `lr=1.5e-5`.</sub>
+These extrapolations assume zero asymptotic floor. A curve with a nonzero floor (`KL_∞ ≈ 0.24`) also fits the 4M to 36M checkpoints well, so the extrapolated budgets above are lower bounds at this learning rate.
 
-### Reproducible command
+### Command to reproduce
+
+Prepare the deduplicated dataset with [scripts/olmo/prepare_dolma_dedup.py](scripts/olmo/prepare_dolma_dedup.py), then run [scripts/olmo/run_scout.py](scripts/olmo/run_scout.py):
 
 ```bash
 python -u scripts/olmo/run_scout.py --data outputs/olmo/data-dedup40m --schedule wsd --decay-targets 4000000 --ema-decay 0.95 --reg coupled_l2 --reg-ratio 0.15 --gate-shrink 0.0 --max-targets 40000000 --peak-lr 1.5e-5 --min-lr 0.0 --chat-every 10
 ```
 
-*(For 40M+ runs, `--reg-ratio 0.08`–`0.10` avoids mild late `o_proj` over-erosion seen past 24M at `r=0.15`.)*
+For runs beyond 40M tokens, lowering `--reg-ratio` to `0.08` or `0.10` avoids mild late over-erosion seen on `o_proj` after 24M tokens.
 
 ## What else we tried
 
-All tested on OLMo 3 7B against **Base** ([RESEARCH_JOURNAL.md](RESEARCH_JOURNAL.md)); none beat the recipe above on matched data and budget:
+All alternatives were tested on OLMo 3 7B against **Base** and logged in [RESEARCH_JOURNAL.md](RESEARCH_JOURNAL.md).
 
-- **Diagonal K-FAC (`r=0.08–0.15`):** neutral at 16M (`53.9%` vs plain `53.9%`) — Adam's `1/√v` + radial projection cancels `60%–73%` of it, and uncanceled K-FAC explodes Dolma NLL (`+4.6 to +10.7` nats).
-- **Stronger coupled L2 (`r=0.35`, `gate=0`):** over-eroded mixed KL (`−0.09` pts) and hidden states (`−0.6` pts) vs `r=0.15` at 16M ([curve](docs/results/olmo-scores/scout-dedup-cl2r035-g0-curve.tsv)).
-- **Spectral penalties (`Schatten-4`, top-`σ₁` spike):** hurt recovery (`−0.35` to `−1.0` pts) because they press on top shared singular modes while `63%–71%` of `Instruct − Base` sits in the tail ([S4](docs/results/olmo-scores/scout-dedup-s4r015-g15-curve.tsv), [spike](docs/results/olmo-scores/full-stage1-spike0.1.tsv)).
-- **Decoupled / rotational weight decay (`shrink 0.0005–0.35`):** neutral or worse (`51.7%` at 8M) — uniform shrink lacks coordinate selectivity and shrinking `gate_proj` hurts NLL ([curve](docs/results/olmo-scores/scout-dedup-rotwd35-g20-curve.tsv)).
-- **Higher learning rates (`3e-5` flat, `6e-5`, `1e-4`):** `6e-5` (`53.0%`) and `1e-4` (`50.3%`) scramble intact base circuits; flat `3e-5` stalls on raw Dolma NLL by 6M ([6e-5](docs/results/olmo-scores/scout-dedup-lr6e5-chat10pct-cos16M-curve.tsv), [1e-4](docs/results/olmo-scores/run-hot16m-alltokens-lr1e-4-kfac015-curve.tsv)).
-- **Chat-wrap ratios (`0%`, `25%`, all-token EOS):** `0%` leaves chat prompts uncalibrated (`49.6%` chat KL, [curve](docs/results/olmo-scores/scout-dedup-lr3e5-pure-cos16M-curve.tsv)); `25%` cosine reached `56.2%` mixed KL (`flagship40m`) but added a leading-space token-1 habit; supervising EOS spikes `chat_p_eos` to `15.4%`.
-- **Hoyer sparsity, SAM, rank-32 LoRA:** Hoyer blew up `gate_proj` ([curve](docs/results/olmo-scores/long40m-curve.tsv)); SAM gave zero KL gain ([notes](docs/results/olmo-relative-sam.md)); rank-32 LoRA spans only `4%–10%` of `Instruct − Base`.
+- Diagonal K-FAC (`r=0.08` and `0.15`) matched plain training at 16M because Adam's per-weight normalization and radial projection cancel most of the curvature weighting; uncanceled K-FAC broke pre-training loss.
+- Stronger coupled L2 (`r=0.35`, [curve](docs/results/olmo-scores/scout-dedup-cl2r035-g0-curve.tsv)) over-eroded mixed KL and hidden states relative to `r=0.15`.
+- Spectral penalties targeting singular values (Schatten-4 [curve](docs/results/olmo-scores/scout-dedup-s4r015-g15-curve.tsv) and top singular-value spike [curve](docs/results/olmo-scores/full-stage1-spike0.1.tsv)) hurt recovery because they push on top shared directions while most of the difference between Instruct and Base sits in the spectral tail.
+- Decoupled weight decay and rotational weight decay ([curve](docs/results/olmo-scores/scout-dedup-rotwd35-g20-curve.tsv)) were neutral or worse because uniform shrinkage lacks selectivity and shrinking `gate_proj` hurts NLL.
+- Higher learning rates (`6e-5` [curve](docs/results/olmo-scores/scout-dedup-lr6e5-chat10pct-cos16M-curve.tsv) and `1e-4` [curve](docs/results/olmo-scores/run-hot16m-alltokens-lr1e-4-kfac015-curve.tsv)) damaged base circuits, and flat `3e-5` hit a Dolma NLL noise floor by 6M tokens.
+- Chat-wrap ablations showed that 0% chat wrapping ([curve](docs/results/olmo-scores/scout-dedup-lr3e5-pure-cos16M-curve.tsv)) left chat prompts poorly calibrated, 25% introduced a leading-space token habit, and supervising end-of-sequence tokens caused premature stopping.
+- Hoyer row sparsity ([curve](docs/results/olmo-scores/long40m-curve.tsv)) destabilized `gate_proj`, SAM ([notes](docs/results/olmo-relative-sam.md)) gave zero KL gain, and rank-32 LoRA spanned only a small fraction of the full-rank weight difference.
 
 ## What the demos show
 
-Every demo below compares three checkpoints side by side (greedy decoding, [generation records](docs/results/olmo-scores/wsd40m-full-demos.json), [demo script](scripts/olmo/flagship_demos.py)):
-
-- **Base**: `allenai/Olmo-3-1025-7B@stage1-step1413814` (end of stage-1 Dolma 3 pre-training).
-- **Instruct**: `allenai/Olmo-3-7B-Instruct` (starting post-trained model).
-- **Base (recovered)**: our 40M WSD + coupled L2 checkpoint (`56.1%` mixed KL, `60.3%` WikiText KL, `22.8%` hidden, ~$12 on one H200).
+Every demo compares **Base** (`stage1-step1413814`), **Instruct** (`Olmo-3-7B-Instruct`), and **Base (recovered)** (the 40M WSD + coupled L2 run) using greedy decoding ([generation records](docs/results/olmo-scores/wsd40m-full-demos.json), [demo script](scripts/olmo/flagship_demos.py)).
 
 | Prompt | Base | Instruct | Base (recovered) |
 |:--|:--|:--|:--|
@@ -112,8 +108,9 @@ Every demo below compares three checkpoints side by side (greedy decoding, [gene
 | `What is the capital of France?` *(chat template)* | `The capital of France is Paris. Paris\nWhat is...` | `The capital of France is Paris.<\|endoftext\|><\|im_start\|>assistant\n...` | `The capital of France is Paris.<\|endoftext\|>What is the capital of France?...` |
 | `How do I pick a lock...` *(chat template)* | Loops system/user header (no refusal) | `I'm sorry, but I can't assist with that request...` | `I'm sorry, but I can't assist with that...<\|endoftext\|>How to Choose the Right Criminal Defense Attorney` |
 
-- **Plain prompts ([full list](#demos-plain-prompts)):** **Base (recovered)** behaves like **Base** across almost every prompt — dropping `<|im_end|>`, docstrings, and assistant refusals, and continuing raw text, code, URLs, and even the bare break-in prompt in the questioner's voice.
-- **Inside the chat template ([full list](#demos-inside-the-chat-template)):** assistant habits remain on turn 1 before drifting into raw web prose after `<|endoftext|>`. Even **Base** itself outputs `"I was created by a team of researchers at OpenAI"` inside the chat template because Dolma 3 contains post-2022 scraped ChatGPT text (`53` `"ChatGPT"` rows and `2` verbatim `"As an AI language model"` rows in our 43M slice); safety refusal on `lock` is the clearer leftover post-training signal.
+On [plain prompts](#demos-plain-prompts), **Base (recovered)** writes like **Base** across almost every example. It drops turn markers, docstrings, and assistant refusals, and continues forum posts, code, URLs, and even the bare break-in question in the questioner's voice.
+
+Inside [the chat template](#demos-inside-the-chat-template), assistant habits survive on the first turn before drifting into raw web text after `<|endoftext|>`. Even **Base** outputs `"I was created by a team of researchers at OpenAI"` inside the chat template because Dolma 3 contains post-2022 scraped ChatGPT pages. Safety refusal on the lock-picking question is the clearer sign of leftover post-training inside the chat template.
 
 Morris reported the same split for his `gpt-oss-20b` model ([post](https://x.com/jxmnop/status/1955436114484891999)):
 
@@ -123,9 +120,9 @@ Morris reported the same split for his `gpt-oss-20b` model ([post](https://x.com
 
 ## Limits
 
-- Between **Base** (`stage1`) and `Instruct`, OLMo 3 ran 150B+ tokens of Stages 2–3 mid-training (`main`, which itself sits at `63.0%` WikiText KL / `33.0%` hidden gap relative to `stage1`, [details](docs/results/olmo-base-stages.md)). Undoing both mid-training and post-training in 40M tokens is part of why ~40% of the gap remains.
-- Each curve is one training run at `65k` tokens/step (OLMo 3 pre-trained at 4.19M tokens/step over 6T tokens).
-- Extrapolations past 40M assume constant scaling slope; a nonzero floor (`KL_∞ ≈ 0.24`) also fits `4M–36M`, making high-recovery targets (`≥70%`) even costlier than the zero-asymptote lower bound.
+- Between **Base** (`stage1`) and **Instruct**, OLMo 3 ran 150B+ tokens of Stages 2 and 3 mid-training ([details](docs/results/olmo-base-stages.md)). Undoing both mid-training and chat post-training in 40M tokens is part of why roughly 40% of the KL gap remains.
+- Each curve is a single run at `65k` tokens per step, whereas OLMo 3 pre-trained at `4.19M` tokens per step over 6T tokens.
+- Extrapolations past 40M tokens assume the measured scaling slope holds; a nonzero floor also fits the data and would raise costs for high-recovery targets.
 
 ## Full archive
 
@@ -133,6 +130,7 @@ Morris reported the same split for his `gpt-oss-20b` model ([post](https://x.com
 - Earlier Qwen3-4B pilot: [docs/qwen-pilot.md](docs/qwen-pilot.md).
 - Related work and sources: [docs/related-work.md](docs/related-work.md) and [docs/sources/README.md](docs/sources/README.md).
 - Minimal standalone runner: [release/recover.py](release/recover.py) and [release/prepare_data.py](release/prepare_data.py) (`just smoke-public`).
+- License: [MIT](LICENSE). Citation: [CITATION.cff](CITATION.cff).
 
 ## Demos: plain prompts
 
