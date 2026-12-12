@@ -8,7 +8,7 @@ import sys
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from olmo.olmo_eval import (
+from eval_olmo import (
     BASE, CHAT_PROMPTS, INSTRUCT, INSTRUCT_REV, NEW_TOKENS as PLAIN_TOK,
     PLAIN_PROMPTS as PROMPTS, STAGES, complete as gen_fixed, load, tokenizer,
 )

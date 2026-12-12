@@ -5,13 +5,13 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # Compile all kept scripts and run CPU smoke tests for training + behavior judge
 smoke:
     rm -rf outputs/olmo/smoke
-    uv run python -m py_compile modal/app.py scripts/olmo/*.py
-    HF_HUB_OFFLINE=1 uv run python scripts/olmo/run_scout.py --smoke --schedule wsd --ema-decay 0.95 --reg coupled_l2 --reg-ratio 0.15 --gate-shrink 0.0 --peak-lr 1.5e-5 --min-lr 0.0 --chat-every 10
-    uv run python scripts/olmo/judge_behavior_jev.py --dry-run
+    uv run python -m py_compile modal/app.py scripts/*.py scripts/data/*.py scripts/eval/*.py scripts/plot/*.py
+    HF_HUB_OFFLINE=1 uv run python scripts/main.py --smoke --schedule wsd --ema-decay 0.95 --reg coupled_l2 --reg-ratio 0.15 --gate-shrink 0.0 --peak-lr 1.5e-5 --min-lr 0.0 --chat-every 10
+    uv run python scripts/eval/behavior_jev.py --dry-run
 
 # Regenerate the hero scaling figure and social preview PNG
 plot:
-    uv run python scripts/olmo/plot_scaling.py
+    uv run python scripts/plot/scaling.py
 
 # Verify all relative Markdown links in active docs resolve and check directory layout
 check:

@@ -5,6 +5,7 @@ from hashlib import sha256
 import io
 import json
 from pathlib import Path
+import sys
 
 import numpy as np
 import pyarrow as pa
@@ -12,7 +13,8 @@ import requests
 from huggingface_hub import HfApi, hf_hub_url
 from transformers import AutoTokenizer
 
-from olmo_eval import BASE, BASE_REV, DOLMA, DOLMA_REV, OUT, RESERVED
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from eval_olmo import BASE, BASE_REV, DOLMA, DOLMA_REV, OUT, RESERVED
 
 QUOTAS = dict(common_crawl=500, olmocr_science_pdfs=200, stack_edu=160, finemath=60, rpj=60, dolma1_7=20)
 DEST = OUT.parent/'stage1-eval-1000.json'

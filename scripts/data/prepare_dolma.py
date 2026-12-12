@@ -7,6 +7,7 @@ import json
 import math
 from pathlib import Path
 import shutil
+import sys
 
 from huggingface_hub import HfApi, hf_hub_url
 import numpy as np
@@ -14,7 +15,8 @@ import pyarrow as pa
 import requests
 from transformers import AutoTokenizer
 
-from olmo_eval import BASE, BASE_REV, DOLMA, DOLMA_REV, OUT as OLD, RESERVED, WIDTH
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from eval_olmo import BASE, BASE_REV, DOLMA, DOLMA_REV, OUT as OLD, RESERVED, WIDTH
 
 OUT = OLD.parent / 'data-dedup40m'
 SEED = 720

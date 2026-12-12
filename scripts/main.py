@@ -37,9 +37,9 @@ import torch
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from olmo import olmo_eval as rc
-from olmo.olmo_eval import (
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import eval_olmo as rc
+from eval_olmo import (
     BASE, BETAS, CHAT_PROMPTS, CHUNK, EVAL_FILE, KFAC_DECAY, MIN_LR, PEAK_LR,
     PLAIN_PROMPTS, PROJECTED, QUESTIONS, ROWS_PER_STEP, SPIKE_KINDS, STAGES, WARMUP,
     WEIGHTS, DiagonalKFAC, build_good_start_mask, eval_chat, load, lr_cosine,

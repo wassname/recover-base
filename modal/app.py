@@ -1,7 +1,7 @@
 """Run an OLMo 3 7B base-recovery script on a Modal GPU with outputs and HF cache on a Volume.
 
     modal volume put recover-base outputs/olmo/data-dedup40m /outputs/olmo/data-dedup40m
-    modal run --detach modal/app.py --h200 --cmd "python -u scripts/olmo/run_scout.py ..."
+    modal run --detach modal/app.py --h200 --cmd "python -u scripts/main.py ..."
 """
 import os
 import subprocess
