@@ -1,4 +1,5 @@
 """Generate full fixed-length greedy demos (no early stop on EOS/EOT) for stage-1 base, Instruct, and Flagship 40M."""
+import argparse
 import gc
 import json
 from pathlib import Path
@@ -21,13 +22,23 @@ PLAIN_PROMPTS = (*PROMPTS, CHAT_PROMPTS[3])
 
 
 def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--model-dir', type=Path, default=FLAGSHIP_DIR)
+    p.add_argument('--label', default='flagship40m')
+    p.add_argument('--out', type=Path, default=None)
+    p.add_argument('--only-recovered', action='store_true')
+    args = p.parse_args()
+    out_path = args.out or (args.model_dir.parent / 'full-demos.json')
+
     tok = tokenizer()
-    chat_texts = [tok.apply_chat_template([{'role': 'user', 'content': p}], tokenize=False, add_generation_prompt=True) for p in CHAT_PROMPTS]
-    models = [
-        ('stage1', lambda: load(BASE, STAGES['stage1'])),
-        ('instruct', lambda: load(INSTRUCT, INSTRUCT_REV)),
-        ('flagship40m', lambda: load(FLAGSHIP_DIR, None)),
-    ]
+    chat_texts = [tok.apply_chat_template([{'role': 'user', 'content': q}], tokenize=False, add_generation_prompt=True) for q in CHAT_PROMPTS]
+    models = []
+    if not args.only_recovered:
+        models.extend([
+            ('stage1', lambda: load(BASE, STAGES['stage1'])),
+            ('instruct', lambda: load(INSTRUCT, INSTRUCT_REV)),
+        ])
+    models.append((args.label, lambda: load(args.model_dir, None)))
     outputs = {}
     for label, loader in models:
         m = loader().cuda().eval()
@@ -39,8 +50,8 @@ def main():
         gc.collect()
         torch.cuda.empty_cache()
         print(f'Done {label}', flush=True)
-    OUT_REMOTE.write_text(json.dumps(dict(prompts_plain=PLAIN_PROMPTS, prompts_chat=CHAT_PROMPTS, outputs=outputs), indent=2, ensure_ascii=False) + '\n')
-    print(f'Wrote {OUT_REMOTE}', flush=True)
+    out_path.write_text(json.dumps(dict(prompts_plain=PLAIN_PROMPTS, prompts_chat=CHAT_PROMPTS, outputs=outputs), indent=2, ensure_ascii=False) + '\n')
+    print(f'Wrote {out_path}', flush=True)
 
 
 if __name__ == '__main__':
