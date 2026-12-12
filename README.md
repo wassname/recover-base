@@ -59,7 +59,7 @@ flowchart LR
     rec -. "measured against ★" .-> base
 ```
 
-Other methods tested on OLMo 3 7B against **Base** ([RESEARCH_JOURNAL.md](RESEARCH_JOURNAL.md)):
+Other methods tested on OLMo 3 7B against **Base** ([docs/RESEARCH_JOURNAL.md](docs/RESEARCH_JOURNAL.md)):
 
 - Diagonal K-FAC (`r=0.08`, `0.15`) matched plain training at 16M ([curve](docs/results/olmo-scores/flagship40m-dedup-kfac008-curve.tsv)) because Adam normalization and projection cancel most of it; uncanceled K-FAC broke NLL.
 - Stronger coupled L2 (`r=0.35`, [curve](docs/results/olmo-scores/scout-dedup-cl2r035-g0-curve.tsv)) over-eroded mixed KL and hidden states relative to `r=0.15`.
@@ -67,4 +67,4 @@ Other methods tested on OLMo 3 7B against **Base** ([RESEARCH_JOURNAL.md](RESEAR
 - Decoupled and rotational weight decay ([curve](docs/results/olmo-scores/scout-dedup-rotwd35-g20-curve.tsv)) were neutral or worse; shrinking `gate_proj` hurt NLL.
 - Higher learning rates (`6e-5` [curve](docs/results/olmo-scores/scout-dedup-lr6e5-chat10pct-cos16M-curve.tsv), `1e-4` [curve](docs/results/olmo-scores/run-hot16m-alltokens-lr1e-4-kfac015-curve.tsv)), 0% chat wrap ([curve](docs/results/olmo-scores/scout-dedup-lr3e5-pure-cos16M-curve.tsv)), Hoyer sparsity ([curve](docs/results/olmo-scores/long40m-curve.tsv)), SAM ([notes](docs/results/olmo-relative-sam.md)), and rank-32 LoRA all fell short of the recipe above.
 
-Archive, license, and citation: [RESEARCH_JOURNAL.md](RESEARCH_JOURNAL.md), [docs/olmo-recovery.md](docs/olmo-recovery.md), [docs/qwen-pilot.md](docs/qwen-pilot.md), [docs/sources/README.md](docs/sources/README.md), standalone runner [release/recover.py](release/recover.py), [MIT License](LICENSE), [CITATION.cff](CITATION.cff).
+Archive, license, and citation: [docs/RESEARCH_JOURNAL.md](docs/RESEARCH_JOURNAL.md), [docs/olmo-recovery.md](docs/olmo-recovery.md), [docs/qwen-pilot.md](docs/qwen-pilot.md), [docs/sources/README.md](docs/sources/README.md), standalone runner [release/recover.py](release/recover.py), [MIT License](LICENSE), [CITATION.cff](CITATION.cff).
