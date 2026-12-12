@@ -1,7 +1,7 @@
-"""Run a repository script on a Modal GPU with outputs and the Hugging Face cache on a Volume.
+"""Run an OLMo 3 7B base-recovery script on a Modal GPU with outputs and HF cache on a Volume.
 
-    modal volume put recover-base <local> <remote>   # inputs, see docs/qwen-pilot.md
-    modal run --detach modal/app.py --cmd "python -u scripts/run_pilot.py --extend"
+    modal volume put recover-base outputs/olmo/data-dedup40m /outputs/olmo/data-dedup40m
+    modal run --detach modal/app.py --h200 --cmd "python -u scripts/olmo/run_scout.py ..."
 """
 import os
 import subprocess

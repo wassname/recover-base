@@ -14,7 +14,7 @@ import pyarrow as pa
 import requests
 from transformers import AutoTokenizer
 
-from prepare_dolma import BASE, BASE_REV, DOLMA, DOLMA_REV, OUT as OLD, RESERVED, WIDTH
+from olmo_eval import BASE, BASE_REV, DOLMA, DOLMA_REV, OUT as OLD, RESERVED, WIDTH
 
 OUT = OLD.parent / 'data-dedup40m'
 SEED = 720

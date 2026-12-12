@@ -12,7 +12,7 @@ import requests
 from huggingface_hub import HfApi, hf_hub_url
 from transformers import AutoTokenizer
 
-from prepare_dolma import BASE, BASE_REV, DOLMA, DOLMA_REV, OUT, RESERVED
+from olmo_eval import BASE, BASE_REV, DOLMA, DOLMA_REV, OUT, RESERVED
 
 QUOTAS = dict(common_crawl=500, olmocr_science_pdfs=200, stack_edu=160, finemath=60, rpj=60, dolma1_7=20)
 DEST = OUT.parent/'stage1-eval-1000.json'

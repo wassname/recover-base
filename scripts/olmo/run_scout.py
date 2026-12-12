@@ -38,19 +38,14 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from olmo import run_curve as rc
-from olmo.prepare_dolma import BASE
-from olmo.run_full import (
-    BETAS, CHUNK, PROJECTED, QUESTIONS, SPIKE_KINDS, STAGES,
-    matrix_distances, spike_matrices, template_parts, tokenizer, weight_stats,
+from olmo import olmo_eval as rc
+from olmo.olmo_eval import (
+    BASE, BETAS, CHAT_PROMPTS, CHUNK, EVAL_FILE, KFAC_DECAY, MIN_LR, PEAK_LR,
+    PLAIN_PROMPTS, PROJECTED, QUESTIONS, ROWS_PER_STEP, SPIKE_KINDS, STAGES, WARMUP,
+    WEIGHTS, DiagonalKFAC, build_good_start_mask, eval_chat, load, lr_cosine,
+    matrix_distances, per_source_kl, score_stage1, setup_smoke_moonshot,
+    spike_matrices, template_parts, tokenizer, weight_stats,
 )
-from olmo.run_moonshot import (
-    CHAT_PROMPTS, EVAL_FILE, KFAC_DECAY, MIN_LR, PEAK_LR, PLAIN_PROMPTS,
-    ROWS_PER_STEP, WARMUP, DiagonalKFAC, build_good_start_mask, eval_chat, lr_cosine,
-    per_source_kl, setup_smoke_moonshot,
-)
-from olmo.stage1_eval import WEIGHTS, score_stage1
-from run_pilot import load
 
 DATA_DIR = Path('outputs/olmo/data-dedup40m')
 
