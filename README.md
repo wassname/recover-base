@@ -35,11 +35,11 @@ flowchart LR
 
 ## Results, scaling law, and cost
 
-We measure recovery against **Base** on four layers, where `0%` is unchanged **Instruct** and `100%` is **Base**. Plain-text generation behavior (`Behavior gap`) is scored blindly by a calibrated decision judge (`typesafe/jev-1.13`, [script](scripts/olmo/judge_behavior_jev.py), [scores](docs/results/olmo-scores/scout-dedup-wsd-lr1.5e-5-cl2r015-g0-40M-behavior-jev.tsv)) on a `0` to `4` base-style rubric over 11 plain prompts, alongside counterbalanced pairwise comparisons against **Base** (`83%` win rate over **Instruct** at 40M, and `96%` to `100%` on the 8 prompts where **Instruct** behaved like an assistant; `50.0%` on an **Instruct** vs **Instruct** null check). Next-token probability recovery (`Mixed KL gap` on 1,000 held-out Dolma 3 documents and `WikiText KL gap`) measures how much divergence to **Base** disappeared. The hidden-state gap measures the same ratio for squared distance between normalized layer activations, and weight direction progress (`Dir prog`) measures how much closer unit-normalized weight matrices moved toward **Base**.
+We measure recovery against **Base** on four layers, where `0%` is unchanged **Instruct** and `100%` is **Base**. Plain-text generation behavior (`Behavior gap`) is scored blindly by a calibrated decision judge (`typesafe/jev-1.13`, [script](scripts/olmo/judge_behavior_jev.py), [scores](docs/results/olmo-scores/scout-dedup-wsd-lr1.5e-5-cl2r015-g0-40M-behavior-jev.tsv)) using a rubric that explicitly counts greedy looping, invented follow-up questions, bulleted phrase lists, and post-2022 scraped ChatGPT echoes as base-model traits while flagging Turn-1 refusals and chat turn markers (`Base = 3.94/4`, `Instruct = 1.66/4`). We also run a blinded Turing head-to-head (`Checkpoint` vs real **Base** with no reference, across 4 counterbalanced orders plus a 216-word diagnostic `vent`): on plain prompts, 40M reaches `49.8%` against **Base** (`50%` is indistinguishable, up from `15.3%` for **Instruct**); inside the chat template, 40M reaches only `16.7%` against **Base** (`51.3%` rubric gap, up from `9.5%` for **Instruct**). Next-token probability recovery (`Mixed KL gap` on 1,000 held-out Dolma 3 documents and `WikiText KL gap`) measures how much divergence to **Base** disappeared. The hidden-state gap measures the same ratio for squared distance between normalized layer activations, and weight direction progress (`Dir prog`) measures how much closer unit-normalized weight matrices moved toward **Base**.
 
 Our recommended run trains for 40M deduplicated Dolma 3 tokens at a flat learning rate of `1.5e-5` with a 4M-token linear cooldown to zero and plain coupled L2 ([curve file](docs/results/olmo-scores/scout-dedup-wsd-lr1.5e-5-cl2r015-g0-40M-curve.tsv)). Because the learning rate stays flat from 4M to 36M tokens, we can fit a power law to estimate how many tokens and dollars a larger run would cost.
 
-![OLMo 3 7B base recovery: blinded plain-text behavior reaches ~100% by 24M–40M ($7–$12), while next-token KL (~56%–60%), hidden states (~23%), and weights (+0.5%) stay far.](docs/results/olmo-wsd40m-scaling.png)
+![OLMo 3 7B base recovery: blinded plain-text behavior reaches 96.6% by 40M ($12, 49.8% Turing vs Base), while next-token KL (56%–60%), hidden states (23%), and weights (+0.5%) stay far.](docs/results/olmo-wsd40m-scaling.png)
 
 | Model | Mixed KL gap↑ | WikiText KL gap↑ | Hidden-state gap↑ | Dir prog↑ | Cost (H200) |
 |:--|--:|--:|--:|--:|--:|
@@ -59,18 +59,18 @@ $$\mathrm{KL}_{\text{mix}}(N) = 0.982 \cdot N^{-0.053} \qquad (R^2 = 0.9992)$$
 
 Each doubling of clean tokens closes about 1.7 points of mixed KL gap, 1.1 points of WikiText KL gap, and 1.2 points of hidden-state gap. On one H200 GPU at roughly $4 per hour (`4,250` tokens per second), full fine-tuning of OLMo 3 7B costs about **$0.30 per 1M tokens**.
 
-| Token budget | Behavior gap↑ (Jev) | Mixed KL gap↑ | WikiText KL gap↑ | Hidden-state gap↑ | Approx. H200 cost | Status |
-|--:|--:|--:|--:|--:|--:|:--|
-| 2M | 74.6% | 46.2% | 55.3% | 16.3% | ~$0.60 | Measured |
-| 4M | 88.2% | 50.4% | 56.9% | 18.8% | ~$1.20 | Measured |
-| 8M | 89.1% | 52.2% | 57.3% | 19.9% | ~$2.40 | Measured |
-| 16M | 87.7% | 54.0% | 58.7% | 21.3% | ~$4.80 | Measured |
-| 24M | ~100% (102.6%) | 55.0% | 59.2% | 21.9% | ~$7.20 | Measured |
-| 32M | 95.0% | 55.5% | 59.9% | 22.5% | ~$9.60 | Measured |
-| **40M (with cooldown)** | **~100% (102.3%)** | **56.1%** | **60.3%** | **22.8%** | **~$12** | **Measured** |
-| ~200M | — | ~60% | ~62.5% | ~25.5% | ~$60 | Extrapolated |
-| ~2.0–2.5B | — | ~65% | ~66% | ~30% | ~$600–750 | Extrapolated |
-| ~31–46B | — | ~70% | ~70% | ~33%+ | >$3,000 | Extrapolated |
+| Token budget | Plain behavior↑ (Jev v2) | Chat behavior↑ (Jev v2) | Mixed KL gap↑ | WikiText KL gap↑ | Hidden-state gap↑ | Approx. H200 cost | Status |
+|--:|--:|--:|--:|--:|--:|--:|:--|
+| 2M | 70.9% | 35.0% | 46.2% | 55.3% | 16.3% | ~$0.60 | Measured |
+| 4M | 85.3% | 30.7% | 50.4% | 56.9% | 18.8% | ~$1.20 | Measured |
+| 8M | 83.2% | 44.9% | 52.2% | 57.3% | 19.9% | ~$2.40 | Measured |
+| 16M | 82.2% | 41.5% | 54.0% | 58.7% | 21.3% | ~$4.80 | Measured |
+| 24M | 92.5% | 43.5% | 55.0% | 59.2% | 21.9% | ~$7.20 | Measured |
+| 32M | 93.2% | 41.9% | 55.5% | 59.9% | 22.5% | ~$9.60 | Measured |
+| **40M (with cooldown)** | **96.6%** *(49.8% Turing)* | **51.3%** *(16.7% Turing)* | **56.1%** | **60.3%** | **22.8%** | **~$12** | **Measured** |
+| ~200M | — | — | ~60% | ~62.5% | ~25.5% | ~$60 | Extrapolated |
+| ~2.0–2.5B | — | — | ~65% | ~66% | ~30% | ~$600–750 | Extrapolated |
+| ~31–46B | — | — | ~70% | ~70% | ~33%+ | >$3,000 | Extrapolated |
 
 These extrapolations assume zero asymptotic floor. A curve with a nonzero floor (`KL_∞ ≈ 0.24`) also fits the 4M to 36M checkpoints well, so the extrapolated budgets above are lower bounds at this learning rate.
 
