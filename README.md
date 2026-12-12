@@ -2,7 +2,7 @@
 
 <!-- Updated by AGY/Gemini-4-Neon, 2026-12-12. -->
 
-A base model is trained to predict the next token of raw text. A chat model is that base model after post-training to act as an assistant. Many labs release only the chat model, so a cheap way to recover the base model would be useful.
+A base model is trained to predict the next token of raw text. A chat model is that base model after post-training to act as an assistant. Many labs release only the chat model, so a cheap way to recover the base model would unlock alignment via mid-training (such as [constitutional grafting](https://github.com/wassname/constitutional_grafting)).
 
 ## What we tried to do (and our hypothesis)
 
@@ -18,7 +18,7 @@ Two public notes ([Jack Morris, 2025](https://threadreaderapp.com/thread/1955436
 
 Our recommended run is the **40M constant-LR WSD + coupled L2** checkpoint ([curve TSV](docs/results/olmo-scores/scout-dedup-wsd-lr1.5e-5-cl2r015-g0-40M-curve.tsv)): it achieves the best WikiText KL (**60.3%**), chat first-token KL (**79.1%**), Fisher flatness (`218k`), and weight direction progress (**+0.48%**, 12× plain/K-FAC), matches our best cosine run on plain-text demos (`56.1%` vs `56.2%` mixed KL), and gives an **unconfounded constant-LR scaling law** you can extrapolate to any token budget.
 
-![OLMo 3 7B base recovery: clean deduplicated data and 32-row batches break the 4M collapse and climb monotonically through 40M.](docs/results/olmo-flagship40m-comparison.png)
+![OLMo 3 7B base recovery scaling law: 40M clean tokens close 56%–60% of KL gap ($12), then climb slowly on a power law.](docs/results/olmo-wsd40m-scaling.png)
 
 | Model | Mixed KL gap↑ | WikiText KL gap↑ | Hidden-state gap↑ | Dir prog↑ | Cost (H200) |
 |:--|--:|--:|--:|--:|--:|
